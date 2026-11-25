@@ -1,0 +1,55 @@
+[general]
+default_level = "balanced"
+count_tokens = true
+debug_artifacts = true
+upstream_base_url = "https://api.anthropic.com"
+default_anthropic_version = "2023-06-01"
+
+[levels.balanced.image]
+max_long_edge = 1568
+max_tokens = 1568
+jpeg_quality = 85
+crop_borders = true
+
+[levels.aggressive.image]
+max_long_edge = 1024
+max_tokens = 1024
+jpeg_quality = 75
+crop_borders = true
+
+[levels.balanced.pdf]
+mode = "hybrid"
+complex_page_strategy = "image+text"
+
+[levels.aggressive.pdf]
+mode = "hybrid"
+complex_page_strategy = "image-only"
+
+[levels.balanced.web]
+max_urls = 3
+max_page_tokens = 20000
+max_images = 2
+
+[levels.aggressive.web]
+max_urls = 3
+max_page_tokens = 8000
+max_images = 0
+
+[pdf]
+force_image_pages = []
+table_validation = true
+table_max_none_ratio = 0.10
+table_max_empty_ratio = 0.30
+min_text_coverage = 0.90
+two_column_detection = true
+vector_object_threshold = 200
+figure_min_area_ratio = 0.02
+max_figures_per_page = 4
+figure_render_dpi = 150
+header_footer_zone = 0.08
+header_footer_min_page_ratio = 0.5
+blank_max_alnum = 5
+
+[web]
+fetch_timeout_s = 15
+max_fetch_bytes = 5000000
