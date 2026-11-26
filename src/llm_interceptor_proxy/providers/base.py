@@ -1,0 +1,51 @@
+"""Provider-neutral types: what the optimizers produce and what every provider must offer.
+
+JS analogy: a `types.ts` with a discriminated union and an `interface` for API clients.
+"""
+
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from starlette.responses import Response
+
+
+@dataclass
+class TextPart:
+    text: str
+
+
+@dataclass
+class ImagePart:
+    data: bytes
+    media_type: str  # "image/jpeg" | "image/png"
+
+
+Part = TextPart | ImagePart
+
+
+@dataclass
+class AttachmentRef:
+    """Points at one attachment inside a request body."""
+
+    kind: Literal["image", "pdf"]
+    path: tuple[int, ...]  # message index, block index, optional index inside a tool_result
+    block: dict
+
+
+@dataclass
+class CountResult:
+    tokens: int | None  # None means counting failed
+
+
+class ProviderAdapter(Protocol):
+    """A Protocol is like a TS interface: any class with these members matches it."""
+
+    name: str
+
+    def find_attachments(self, body: dict) -> list[AttachmentRef]: ...
+    def replace_attachment(self, body: dict, ref: AttachmentRef, parts: list[Part]) -> None: ...
+    def append_to_last_user_message(self, body: dict, parts: list[Part]) -> None: ...
+    def last_user_text(self, body: dict) -> str: ...
+    def model_of(self, body: dict) -> str: ...
+    async def count_tokens(self, body: dict, headers: dict) -> CountResult: ...
+    async def forward(self, body: dict, headers: dict, stream: bool) -> Response: ...
