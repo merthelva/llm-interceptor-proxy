@@ -8,6 +8,11 @@
     table { border-collapse: collapse; width: 100%; }
     th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; vertical-align: top; }
     td { overflow-wrap: anywhere; }
+    .pair { display: flex; justify-content: space-between; align-items: flex-start; }
+    .pair figure { width: 48%; margin: 0; }
+    /* The checked background makes see-through areas visible. */
+    .pair img { max-width: 100%; border: 1px solid #ccc;
+      background: repeating-conic-gradient(#ddd 0% 25%, #fff 0% 50%) 0 0 / 16px 16px; }
     pre { background: #f5f5f5; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
   </style>
 </head>

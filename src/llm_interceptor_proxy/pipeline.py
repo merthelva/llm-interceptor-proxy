@@ -1,26 +1,42 @@
-"""Runs one request from start to finish: count, then forward or stop, then record.
+"""Runs one request from start to finish: optimize, count, forward or stop, then record.
 
 JS analogy: the service function a Route Handler calls once its input has been validated.
 """
 
 import asyncio
+import base64
 import copy
 import json
 import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime
 
+from PIL import UnidentifiedImageError
 from starlette.responses import JSONResponse, Response
 
-from llm_interceptor_proxy.models import RequestRecord
-from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy
+from llm_interceptor_proxy.models import AttachmentDecision, Metrics, RequestRecord
+from llm_interceptor_proxy.optimizers.image import ImageResult, optimize_image
+from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy, ImageConfig
 from llm_interceptor_proxy.providers.anthropic import (
     AnthropicAdapter,
     UpstreamStream,
     UpstreamUnreachable,
     read_input_tokens,
 )
-from llm_interceptor_proxy.storage import Storage, new_request_id
+from llm_interceptor_proxy.providers.base import AttachmentRef, ImagePart, attachment_id
+from llm_interceptor_proxy.storage import (
+    Storage,
+    new_request_id,
+    optimized_artifact,
+    original_artifact,
+)
+from llm_interceptor_proxy.tokens import Tier, model_tier
+
+_MAX_REASON_LENGTH = 300
+
+# Optimized images by attachment id, kept so they can be saved as debug files.
+Outputs = dict[str, tuple[bytes, str]]
 
 logger = logging.getLogger("uvicorn.error")  # shows up in the `make dev` terminal
 
@@ -34,6 +50,117 @@ def _elapsed_ms(start: float) -> float:
 
 def _header_value(value: float | None) -> str:
     return "unknown" if value is None else str(value)
+
+
+@dataclass
+class _ImageRun:
+    """What stays the same for every image in one request."""
+
+    adapter: AnthropicAdapter
+    params: ImageConfig
+    tier: Tier
+    save_files: bool
+    outputs: Outputs
+
+
+def _image_metrics(result: ImageResult, original_length: int) -> tuple[Metrics, Metrics]:
+    before = Metrics(
+        bytes=original_length,
+        width=result.before_width,
+        height=result.before_height,
+        est_tokens=result.before_est_tokens,
+    )
+    after = Metrics(
+        bytes=result.bytes_len,
+        width=result.width,
+        height=result.height,
+        est_tokens=result.est_tokens,
+    )
+    return before, after
+
+
+async def _optimize_one(run: _ImageRun, working: dict, ref: AttachmentRef) -> AttachmentDecision:
+    """Optimize one image. Whatever goes wrong, the original stays and the request goes on."""
+    name = attachment_id(ref.path)
+    source = ref.block["source"]
+    original = original_artifact(name, source.get("media_type"))
+
+    def unchanged(action: str, reason: str) -> AttachmentDecision:
+        return AttachmentDecision.model_validate(
+            {
+                "id": name,
+                "kind": "image",
+                "action": action,
+                "reason": reason,
+                "before": Metrics(),
+                "after": Metrics(),
+                "artifacts": [original] if run.save_files else [],
+            }
+        )
+
+    try:
+        keep = run.adapter.keep_original_reason(working, ref)
+        if keep:
+            return unchanged("skipped", keep)
+        data = base64.b64decode(source["data"], validate=True)
+        # In a separate thread, so image work does not pause other requests' streams.
+        result = await asyncio.to_thread(
+            optimize_image, data, source.get("media_type"), run.params, run.tier
+        )
+        before, after = _image_metrics(result, len(data))
+        artifacts = [original]
+        if result.action == "optimized":
+            part = ImagePart(result.data, result.media_type)
+            run.adapter.replace_attachment(working, ref, [part])
+            run.outputs[name] = (part.data, part.media_type)
+            artifacts.append(optimized_artifact(name, part.media_type))
+        return AttachmentDecision(
+            id=name,
+            kind="image",
+            action=result.action,
+            reason=result.reason,
+            before=before,
+            after=after,
+            details={"steps": result.steps, "tier": run.tier},
+            artifacts=artifacts if run.save_files else [],
+        )
+    except UnidentifiedImageError:  # its own message only shows a memory address
+        return unchanged("error", "not a readable JPEG, PNG, GIF or WebP image")
+    except Exception as error:  # a request never fails because of an optimizer
+        return unchanged("error", f"{type(error).__name__}: {error}"[:_MAX_REASON_LENGTH])
+
+
+async def _optimize(
+    record: RequestRecord,
+    policy: EffectivePolicy,
+    adapter: AnthropicAdapter,
+    config: AppConfig,
+    working: dict,
+) -> Outputs:
+    """Change `working` in place and record a decision for each attachment looked at."""
+    outputs: Outputs = {}
+    if policy.image is None:  # level "off"
+        return outputs
+    for item in adapter.find_skipped(working):
+        record.decisions.append(
+            AttachmentDecision(
+                id=attachment_id(item.path),
+                kind=item.kind,
+                action="skipped",
+                reason=item.reason,
+                before=Metrics(),
+                after=Metrics(),
+            )
+        )
+    run = _ImageRun(
+        adapter, policy.image, model_tier(record.model), config.general.debug_artifacts, outputs
+    )
+    for ref in adapter.find_attachments(working):
+        # PDFs are handled from Step 6. Each image is swapped for exactly one image, so the
+        # positions of the attachments still to come do not change.
+        if ref.kind == "image":
+            record.decisions.append(await _optimize_one(run, working, ref))
+    return outputs
 
 
 async def _count(
@@ -80,7 +207,12 @@ def _proxy_headers(record: RequestRecord) -> dict[str, str]:
 
 
 def _save(
-    record: RequestRecord, storage: Storage, config: AppConfig, original: dict, working: dict
+    record: RequestRecord,
+    storage: Storage,
+    config: AppConfig,
+    original: dict,
+    working: dict,
+    outputs: Outputs,
 ) -> None:
     """Write the log line and debug files. A disk problem must not lose a paid answer."""
     try:
@@ -91,7 +223,7 @@ def _save(
         return
     try:
         decisions = [decision.model_dump() for decision in record.decisions]
-        storage.write_artifacts(record.request_id, original, working, decisions)
+        storage.write_artifacts(record.request_id, original, working, decisions, outputs)
     except Exception as error:
         logger.warning("%s: could not write debug files: %r", record.request_id, error)
 
@@ -124,11 +256,14 @@ async def handle_messages(
         saved_pct=None,
         actual_input_tokens=None,
         upstream_status=None,
-        # No optimizers exist yet, so optimizing takes no time.
-        timings_ms={"optimize_ms": 0.0, "count_ms": None, "upstream_ms": None},
+        timings_ms={"optimize_ms": None, "count_ms": None, "upstream_ms": None},
         decisions=[],
         errors=[],
     )
+
+    started = time.perf_counter()
+    outputs = await _optimize(record, policy, adapter, config, working)
+    record.timings_ms["optimize_ms"] = _elapsed_ms(started)
 
     if config.general.count_tokens:
         started = time.perf_counter()
@@ -137,7 +272,7 @@ async def handle_messages(
 
     # The money guard: count-only returns here, before any code that can call /v1/messages.
     if policy.count_only:
-        _save(record, storage, config, original, working)
+        _save(record, storage, config, original, working, outputs)
         url = f"{_DEBUG_BASE_URL}/{record.request_id}"
         return JSONResponse(
             {
@@ -159,7 +294,7 @@ async def handle_messages(
 
     def finish() -> None:
         record.timings_ms["upstream_ms"] = _elapsed_ms(started)
-        _save(record, storage, config, original, working)
+        _save(record, storage, config, original, working, outputs)
 
     if isinstance(response, UpstreamStream):
         record.upstream_status = response.status_code

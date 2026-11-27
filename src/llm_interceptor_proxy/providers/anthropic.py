@@ -1,20 +1,30 @@
-"""The Anthropic side of the proxy: outgoing headers, token counting and forwarding.
-
-The attachment methods of `ProviderAdapter` arrive with the optimizers.
+"""The Anthropic side of the proxy: attachments, outgoing headers, counting and forwarding.
 
 JS analogy: an API client module that wraps `fetch` for one vendor.
 """
 
+import base64
 import json
 import math
 from asyncio import sleep
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
+from typing import Literal
 
 import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from llm_interceptor_proxy.providers.base import CountResult
+from llm_interceptor_proxy.providers.base import (
+    AttachmentRef,
+    CountResult,
+    Part,
+    SkippedAttachment,
+    TextPart,
+)
+
+# Claude clicks at pixel positions on screenshots when these tools are used, so shrinking a
+# screenshot would move every click. Matched by prefix to cover each dated version.
+_SCREEN_TOOL_PREFIXES = ("computer_", "browser_")
 
 # The two retry headers tell client SDKs whether to retry, and how long to wait first.
 _RESPONSE_HEADERS = ("content-type", "request-id", "retry-after", "x-should-retry")
@@ -159,8 +169,98 @@ def _retry_wait(response: httpx.Response) -> float:
     return seconds if math.isfinite(seconds) and seconds >= 0 else _DEFAULT_RETRY_WAIT_S
 
 
+def _dicts(value: object) -> Iterator[tuple[int, dict]]:
+    """The objects in a list, with their positions. The body is not trusted to be well formed."""
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            if isinstance(item, dict):
+                yield index, item
+
+
+def _media_blocks(body: dict) -> Iterator[tuple[tuple[int, ...], dict]]:
+    """Every image and document block in user messages, including inside tool results."""
+    for msg, message in _dicts(body.get("messages")):
+        if message.get("role") != "user":
+            continue
+        for position, block in _dicts(message.get("content")):
+            if block.get("type") == "tool_result":
+                for inner, nested in _dicts(block.get("content")):
+                    if nested.get("type") in ("image", "document"):
+                        yield (msg, position, inner), nested
+            elif block.get("type") in ("image", "document"):
+                yield (msg, position), block
+
+
+def _classify(block: dict) -> tuple[Literal["image", "pdf"], str | None]:
+    """The block's kind, and why it cannot be optimized (None if it can)."""
+    source = block.get("source")
+    source = source if isinstance(source, dict) else {}
+    kind: Literal["image", "pdf"] = "image" if block.get("type") == "image" else "pdf"
+    source_type = source.get("type")
+    if source_type != "base64" or not isinstance(source.get("data"), str):
+        return kind, f"source type {source_type} not optimized in MVP-1"
+    if kind == "pdf" and source.get("media_type") != "application/pdf":
+        return kind, f"media type {source.get('media_type')} not optimized in MVP-1"
+    return kind, None
+
+
+def _to_block(part: Part) -> dict:
+    if isinstance(part, TextPart):
+        return {"type": "text", "text": part.text}
+    data = base64.b64encode(part.data).decode("ascii")
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": part.media_type, "data": data},
+    }
+
+
 class AnthropicAdapter:
     name = "anthropic"
+
+    def find_attachments(self, body: dict) -> list[AttachmentRef]:
+        found = []
+        for path, block in _media_blocks(body):
+            kind, problem = _classify(block)
+            if problem is None:
+                found.append(AttachmentRef(kind, path, block))
+        return found
+
+    def find_skipped(self, body: dict) -> list[SkippedAttachment]:
+        skipped = []
+        for path, block in _media_blocks(body):
+            kind, problem = _classify(block)
+            if problem is not None:
+                skipped.append(SkippedAttachment(path, kind, problem))
+        return skipped
+
+    def keep_original_reason(self, body: dict, ref: AttachmentRef) -> str | None:
+        """Why this image must reach the API exactly as sent, or None."""
+        if ref.kind != "image":
+            return None
+        transformations = ref.block.get("transformations")
+        if isinstance(transformations, dict) and transformations.get("oversized_image") == "error":
+            return 'the client marked this image "never resize" (oversized_image: error)'
+        for _, tool in _dicts(body.get("tools")):
+            if str(tool.get("type", "")).startswith(_SCREEN_TOOL_PREFIXES):
+                return "computer-use or browser tool declared; resizing would move its clicks"
+        return None
+
+    def replace_attachment(self, body: dict, ref: AttachmentRef, parts: list[Part]) -> None:
+        """Swap one block for `parts`. More than one part shifts the positions after it."""
+        msg, position, *inner = ref.path
+        blocks = body["messages"][msg]["content"]
+        if inner:
+            blocks, position = blocks[position]["content"], inner[0]
+        merged: list[Part] = []
+        for part in parts:
+            if isinstance(part, TextPart) and merged and isinstance(merged[-1], TextPart):
+                merged[-1] = TextPart(f"{merged[-1].text}\n\n{part.text}")
+            else:
+                merged.append(part)
+        new_blocks = [_to_block(part) for part in merged]
+        if new_blocks and "cache_control" in ref.block:
+            new_blocks[-1]["cache_control"] = ref.block["cache_control"]
+        blocks[position : position + 1] = new_blocks
 
     def __init__(
         self, client: httpx.AsyncClient, api_key: str, base_url: str, default_version: str

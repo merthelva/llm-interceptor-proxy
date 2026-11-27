@@ -32,6 +32,21 @@ class AttachmentRef:
     block: dict
 
 
+def attachment_id(path: tuple[int, ...]) -> str:
+    """The name shown to the user: m0.b1, or m0.b1.t0 inside a tool result."""
+    msg, block, *inner = path
+    return f"m{msg}.b{block}" + "".join(f".t{index}" for index in inner)
+
+
+@dataclass
+class SkippedAttachment:
+    """An image or document of a kind the proxy does not optimize."""
+
+    path: tuple[int, ...]
+    kind: Literal["image", "pdf"]
+    reason: str
+
+
 @dataclass
 class CountResult:
     tokens: int | None  # None means counting failed
@@ -44,6 +59,8 @@ class ProviderAdapter(Protocol):
     name: str
 
     def find_attachments(self, body: dict) -> list[AttachmentRef]: ...
+    def find_skipped(self, body: dict) -> list[SkippedAttachment]: ...
+    def keep_original_reason(self, body: dict, ref: AttachmentRef) -> str | None: ...
     def replace_attachment(self, body: dict, ref: AttachmentRef, parts: list[Part]) -> None: ...
     def append_to_last_user_message(self, body: dict, parts: list[Part]) -> None: ...
     def last_user_text(self, body: dict) -> str: ...

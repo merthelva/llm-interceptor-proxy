@@ -116,6 +116,33 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
     return rows
 
 
+def _image_rows(storage: Storage, record: RequestRecord) -> list[dict]:
+    """One row per image: the original beside the optimized one."""
+    rows = []
+    for decision in record.decisions:
+        if decision.kind != "image":
+            continue
+        sides = []
+        for label, folder, metrics in (
+            ("original", "originals/", decision.before),
+            ("optimized", "optimized/", decision.after),
+        ):
+            name = next((item for item in decision.artifacts if item.startswith(folder)), None)
+            # The name comes from the log, so it goes through the same guard as a URL.
+            if name and _artifact_path(storage, record.request_id, name) is None:
+                name = None
+            sides.append({"label": label, "file": name, "metrics": metrics})
+        steps = decision.details.get("steps")
+        rows.append(
+            {
+                "decision": decision,
+                "sides": sides,
+                "steps": ", ".join(map(str, steps)) if isinstance(steps, list) else None,
+            }
+        )
+    return rows
+
+
 def _artifact_path(storage: Storage, request_id: str, path: str) -> Path | None:
     """The saved file to serve, or None if it is missing or must not be served."""
     # The id comes from the URL too. Without this check, an id of ".." would move the
@@ -171,4 +198,5 @@ def detail(request: Request, request_id: str) -> Response:
         policy=_pretty(record.policy),
         timings=_pretty(record.timings_ms),
         links=links,
+        images=_image_rows(storage, record),
     )

@@ -51,9 +51,37 @@
 <p>none</p>
 {% endif %}
 
-{# Filled in by Step 5 (images), Step 6 (PDF pages) and Step 9 (web). #}
 <h2>Images</h2>
+{% for row in images %}
+<h3>{{ row.decision.id }}: {{ row.decision.action }}</h3>
+<p>{{ row.decision.reason }}</p>
+{% if row.steps %}
+<p>steps: {{ row.steps }}</p>
+{% endif %}
+<div class="pair">
+  {% for side in row.sides %}
+  <figure>
+    <figcaption>
+      <strong>{{ side.label }}</strong>
+      {% if side.metrics.width is not none %}
+      : {{ side.metrics.width }} × {{ side.metrics.height }} px,
+      {{ side.metrics.bytes }} bytes, about {{ side.metrics.est_tokens }} tokens (local estimate)
+      {% endif %}
+    </figcaption>
+    {% if side.file %}
+    <img src="/_debug/files/{{ record.request_id }}/{{ side.file | urlencode }}" alt="{{ side.label }} image {{ row.decision.id }}">
+    {% elif side.label == "optimized" and row.decision.action != "optimized" %}
+    <p>no new image: the original is sent</p>
+    {% else %}
+    <p>not available (turned off or failed to write)</p>
+    {% endif %}
+  </figure>
+  {% endfor %}
+</div>
+{% else %}
 <p>none</p>
+{% endfor %}
+{# Filled in by Step 6 (PDF pages) and Step 9 (web). #}
 <h2>PDF pages</h2>
 <p>none</p>
 <h2>Web</h2>

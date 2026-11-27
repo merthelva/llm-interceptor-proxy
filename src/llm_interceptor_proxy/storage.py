@@ -49,6 +49,19 @@ def _attachment_id(path: KeyPath) -> str | None:
     return None
 
 
+def _extension(media_type: object) -> str:
+    return _EXTENSIONS.get(str(media_type), "bin")
+
+
+def original_artifact(attachment_id: str, media_type: object) -> str:
+    """Where an attachment's original is saved, inside the request's debug folder."""
+    return f"originals/{attachment_id}.{_extension(media_type)}"
+
+
+def optimized_artifact(attachment_id: str, media_type: str) -> str:
+    return f"optimized/{attachment_id}/image.{_extension(media_type)}"
+
+
 def _decode(data: str) -> bytes | None:
     try:
         return base64.b64decode(data, validate=True)
@@ -113,9 +126,18 @@ class Storage:
         return found
 
     def write_artifacts(
-        self, request_id: str, original: dict, optimized: dict, decisions: list[dict]
+        self,
+        request_id: str,
+        original: dict,
+        optimized: dict,
+        decisions: list[dict],
+        outputs: dict[str, tuple[bytes, str]] | None = None,
     ) -> None:
-        """Save both request bodies, with every base64 attachment moved out into a file."""
+        """Save both request bodies, with every base64 attachment moved out into a file.
+
+        `outputs` holds the optimized images: attachment id -> (bytes, media type).
+        """
+        outputs = outputs or {}
         folder = self.debug_dir / request_id
         folder.mkdir(parents=True, exist_ok=True)
         # What was saved at each position, so both bodies can point at the same file. The
@@ -132,8 +154,7 @@ class Storage:
             if name is None:
                 unusual += 1
                 name = f"other-{unusual}"
-            extension = _EXTENSIONS.get(str(source.get("media_type")), "bin")
-            relative = f"originals/{name}.{extension}"
+            relative = original_artifact(name, source.get("media_type"))
             (folder / "originals").mkdir(exist_ok=True)
             (folder / relative).write_bytes(content)
             return f"<base64 {len(content)} bytes → {relative}>"
@@ -156,9 +177,17 @@ class Storage:
                 else:
                     content = _decode(data)
                     size = f"{len(content)} bytes" if content is not None else "invalid"
+                    name = _attachment_id(path)
+                    output = outputs.get(name) if name else None
+                    if name and output and output[0] == content:
+                        size += f" → {optimized_artifact(name, output[1])}"
                     copy["data"] = f"<base64 {size}>"
             return copy
 
+        for name, (content, media_type) in outputs.items():
+            target = folder / optimized_artifact(name, media_type)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
         _write_json(folder / "original_request.json", redact(original, (), True))
         _write_json(folder / "optimized_request.json", redact(optimized, (), False))
         _write_json(folder / "decisions.json", decisions)
