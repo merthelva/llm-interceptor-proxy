@@ -1,0 +1,174 @@
+"""The debug viewer's three pages: the request list, one request, and one saved file.
+
+Everything shown here came from a client or from a file on disk, so none of it is trusted.
+
+JS analogy: Route Handlers for an `/admin` section that renders server-side pages.
+"""
+
+import json
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, Request
+from jinja2 import Environment, PackageLoader
+from starlette.responses import FileResponse, HTMLResponse, Response
+
+from llm_interceptor_proxy.models import RequestRecord
+from llm_interceptor_proxy.providers.anthropic import error_response
+from llm_interceptor_proxy.storage import Storage, is_request_id
+
+LIST_LIMIT = 200
+
+# Sent with every page and file. In order: do not guess a file's type; do not let other
+# sites embed it; keep no copy in the browser cache; do not tell other sites this address.
+_SAFETY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+}
+
+# HTML pages only: if escaping ever failed, the browser would still run no script. It is not
+# sent with files, where it could get in the way of the browser's built-in viewers.
+_PAGE_POLICY = (
+    "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+)
+
+# The browser is told a file's type from this list only. Anything else is a plain download,
+# so a saved file can never be opened as a web page.
+_MEDIA_TYPES = {
+    ".json": "application/json; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".pdf": "application/pdf",
+}
+
+_ARTIFACT_LINKS = ("original_request.json", "optimized_request.json", "decisions.json")
+
+# Half of a two-part character such as an emoji. It cannot be sent as UTF-8.
+_SURROGATES = re.compile("[\ud800-\udfff]")
+
+# autoescape=True: every {{ value }} is HTML-escaped. Plain Jinja2 leaves this off.
+_templates = Environment(
+    loader=PackageLoader("llm_interceptor_proxy.debug"),
+    autoescape=True,
+    trim_blocks=True,
+    lstrip_blocks=True,
+)
+# So templates can ask: {% if record.request_id is request_id %}
+_templates.tests["request_id"] = is_request_id
+
+router = APIRouter()
+
+
+def _page(template: str, **values: object) -> HTMLResponse:
+    html = _templates.get_template(template).render(**values)
+    # Cleaned once, on the finished page, so no field can be forgotten.
+    return HTMLResponse(
+        _SURROGATES.sub("\N{REPLACEMENT CHARACTER}", html),
+        headers={**_SAFETY_HEADERS, "Content-Security-Policy": _PAGE_POLICY},
+    )
+
+
+def _not_found() -> Response:
+    response = error_response(404, "not_found_error", "Not found")
+    response.headers.update(_SAFETY_HEADERS)
+    return response
+
+
+def _count(value: int | None) -> str:
+    return "unknown" if value is None else str(value)
+
+
+def _before(record: RequestRecord) -> str:
+    # An estimate is not a count, so it never appears where a count belongs.
+    return "unknown" if record.tokens_before_estimated else _count(record.tokens_before)
+
+
+def _pretty(value: object) -> str:
+    return json.dumps(value, indent=2, ensure_ascii=False)
+
+
+def _summary(record: RequestRecord) -> list[tuple[str, object]]:
+    rows: list[tuple[str, object]] = [
+        ("request_id", record.request_id),
+        ("timestamp", record.timestamp),
+        ("tag", record.tag),
+        ("model", record.model),
+        ("stream", record.stream),
+        ("count_only", record.count_only),
+        ("tokens_before", _before(record)),
+    ]
+    if record.tokens_before_estimated and record.tokens_before is not None:
+        rows.append(("rough estimate, not a real count", record.tokens_before))
+    rows += [
+        ("tokens_after", _count(record.tokens_after)),
+        ("tokens_before_estimated", record.tokens_before_estimated),
+        ("saved_tokens", record.saved_tokens),
+        ("saved_pct", record.saved_pct),
+        ("actual_input_tokens", record.actual_input_tokens),
+        ("upstream_status", record.upstream_status),
+    ]
+    return rows
+
+
+def _artifact_path(storage: Storage, request_id: str, path: str) -> Path | None:
+    """The saved file to serve, or None if it is missing or must not be served."""
+    # The id comes from the URL too. Without this check, an id of ".." would move the
+    # allowed folder itself up to the project root, and the check below would still pass.
+    if not is_request_id(request_id):
+        return None
+    try:
+        folder = (storage.debug_dir / request_id).resolve()
+        # resolve() works out every ".." and symlink, giving the file's real location.
+        target = (folder / path).resolve()
+        if target.is_relative_to(folder) and target.is_file():
+            return target
+    except (OSError, ValueError, RuntimeError):  # null byte, too long a name, link loop
+        pass
+    return None
+
+
+# Plain `def`, not `async def`: FastAPI then runs these in a separate thread, so reading a
+# long log does not pause a response that is being streamed at the same time.
+@router.get("/_debug")
+def index(request: Request) -> Response:
+    records, unreadable = request.app.state.storage.latest_records(LIST_LIMIT)
+    rows = [
+        {"record": record, "level": record.policy.get("level"), "before": _before(record)}
+        for record in records
+    ]
+    return _page("index.html", rows=rows, unreadable=unreadable, limit=LIST_LIMIT, count=_count)
+
+
+@router.get("/_debug/files/{request_id}/{path:path}")
+def artifact(request: Request, request_id: str, path: str) -> Response:
+    target = _artifact_path(request.app.state.storage, request_id, path)
+    if target is None:
+        return _not_found()
+    media_type = _MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
+    return FileResponse(target, media_type=media_type, headers=_SAFETY_HEADERS)
+
+
+@router.get("/_debug/{request_id}")
+def detail(request: Request, request_id: str) -> Response:
+    storage: Storage = request.app.state.storage
+    record = storage.find_record(request_id) if is_request_id(request_id) else None
+    if record is None:
+        return _not_found()
+    # Debug files may be switched off, or may have failed to write, so check each one.
+    links = [
+        (name, _artifact_path(storage, request_id, name) is not None) for name in _ARTIFACT_LINKS
+    ]
+    return _page(
+        "detail.html",
+        record=record,
+        summary=_summary(record),
+        policy=_pretty(record.policy),
+        timings=_pretty(record.timings_ms),
+        links=links,
+    )

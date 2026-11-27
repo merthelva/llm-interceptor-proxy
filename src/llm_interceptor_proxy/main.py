@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from llm_interceptor_proxy.debug.routes import router as debug_router
 from llm_interceptor_proxy.pipeline import handle_messages
 from llm_interceptor_proxy.policy import HeaderError, build_policy, load_config
 from llm_interceptor_proxy.providers.anthropic import AnthropicAdapter, error_response
@@ -75,6 +76,7 @@ app = FastAPI(
     lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
 )
 app.add_middleware(LocalHostOnly)  # covers every route, including ones added later
+app.include_router(debug_router)
 
 
 @app.exception_handler(StarletteHTTPException)

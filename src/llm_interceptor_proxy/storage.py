@@ -1,11 +1,14 @@
-"""Request ids, the JSON Lines log and the per-request debug files.
+"""Request ids, the JSON Lines log (writing and reading) and the per-request debug files.
 
 JS analogy: a small server-only module that wraps `fs.writeFile` and `fs.appendFile`.
 """
 
 import base64
 import json
+import re
 import secrets
+from collections import deque
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,9 +27,16 @@ _EXTENSIONS = {
 
 KeyPath = tuple[str | int, ...]
 
+# The exact shape new_request_id() makes: date, time, 6 hex characters.
+_REQUEST_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
+
 
 def new_request_id() -> str:
     return f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+
+
+def is_request_id(text: str) -> bool:
+    return _REQUEST_ID.fullmatch(text) is not None
 
 
 def _attachment_id(path: KeyPath) -> str | None:
@@ -59,7 +69,7 @@ def _write_json(path: Path, value: Any) -> None:
 class Storage:
     def __init__(self, root: Path = Path(".")) -> None:
         self._log_file = root / "logs" / "requests.jsonl"
-        self._debug_dir = root / "debug"
+        self.debug_dir = root / "debug"
 
     def append_record(self, record: RequestRecord) -> None:
         self._log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -67,11 +77,46 @@ class Storage:
         with self._log_file.open("a", encoding="utf-8", errors="backslashreplace") as file:
             file.write(line + "\n")
 
+    def _read_log(self) -> Iterator[RequestRecord | None]:
+        """Yield the records oldest first, and None for each line that is not a record."""
+        try:
+            file = self._log_file.open(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return
+        with file:
+            # Not str.splitlines(): it also splits on characters such as U+2028, which
+            # can appear unescaped inside a tag or model name.
+            for line in file:
+                if not line.strip():
+                    continue
+                try:
+                    yield RequestRecord.model_validate(json.loads(line))
+                except (ValueError, RecursionError):  # half-written or hand-edited
+                    yield None
+
+    def latest_records(self, limit: int) -> tuple[list[RequestRecord], int]:
+        """The last `limit` records written, newest first, and how many lines were unreadable."""
+        latest: deque[RequestRecord] = deque(maxlen=limit)
+        unreadable = 0
+        for record in self._read_log():
+            if record is None:
+                unreadable += 1
+            else:
+                latest.append(record)
+        return list(reversed(latest)), unreadable
+
+    def find_record(self, request_id: str) -> RequestRecord | None:
+        found = None
+        for record in self._read_log():
+            if record is not None and record.request_id == request_id:
+                found = record
+        return found
+
     def write_artifacts(
         self, request_id: str, original: dict, optimized: dict, decisions: list[dict]
     ) -> None:
         """Save both request bodies, with every base64 attachment moved out into a file."""
-        folder = self._debug_dir / request_id
+        folder = self.debug_dir / request_id
         folder.mkdir(parents=True, exist_ok=True)
         # What was saved at each position, so both bodies can point at the same file. The
         # position is the key because one request can hold the same attachment twice.

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Requests{% endblock %}
+{% block content %}
+<h1>Requests</h1>
+<p>Up to {{ limit }} of the most recently logged requests, newest first.</p>
+{% if unreadable %}
+<p>Skipped unreadable log lines: {{ unreadable }}</p>
+{% endif %}
+{% if rows %}
+<table>
+  <tr>
+    <th>time</th><th>id</th><th>tag</th><th>model</th><th>level</th><th>before</th>
+    <th>after</th><th>saved %</th><th>upstream status</th><th>count only</th>
+  </tr>
+  {% for row in rows %}
+  {% set record = row.record %}
+  <tr>
+    <td>{{ record.timestamp }}</td>
+    <td>
+      {% if record.request_id is request_id %}
+      <a href="/_debug/{{ record.request_id }}">{{ record.request_id }}</a>
+      {% else %}
+      {{ record.request_id }}
+      {% endif %}
+    </td>
+    <td>{{ record.tag if record.tag is not none else "—" }}</td>
+    <td>{{ record.model }}</td>
+    <td>{{ row.level if row.level is not none else "—" }}</td>
+    <td>{{ row.before }}</td>
+    <td>{{ count(record.tokens_after) }}</td>
+    <td>{{ record.saved_pct if record.saved_pct is not none else "—" }}</td>
+    <td>{{ record.upstream_status if record.upstream_status is not none else "—" }}</td>
+    <td>{{ "yes" if record.count_only else "no" }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>No requests logged yet.</p>
+{% endif %}
+{% endblock %}

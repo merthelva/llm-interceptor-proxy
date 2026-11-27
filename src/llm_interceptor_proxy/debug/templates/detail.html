@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Request {{ record.request_id }}{% endblock %}
+{% block content %}
+<p><a href="/_debug">← All requests</a></p>
+<h1>Request {{ record.request_id }}</h1>
+
+<h2>Summary</h2>
+<table>
+  {% for name, value in summary %}
+  <tr><th>{{ name }}</th><td>{{ value if value is not none else "—" }}</td></tr>
+  {% endfor %}
+</table>
+<h3>Policy</h3>
+<pre>{{ policy }}</pre>
+<h3>Timings (ms)</h3>
+<pre>{{ timings }}</pre>
+<h3>Errors</h3>
+{% if record.errors %}
+<ul>
+  {% for error in record.errors %}
+  <li>{{ error }}</li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>none</p>
+{% endif %}
+
+<h2>Attachments</h2>
+{% if record.decisions %}
+<table>
+  <tr><th>id</th><th>kind</th><th>action</th><th>reason</th><th>before</th><th>after</th></tr>
+  {% for decision in record.decisions %}
+  <tr>
+    <td>{{ decision.id }}</td>
+    <td>{{ decision.kind }}</td>
+    <td>{{ decision.action }}</td>
+    <td>{{ decision.reason }}</td>
+    {% for metrics in (decision.before, decision.after) %}
+    <td>
+      {% for name, value in metrics.model_dump(exclude_none=True).items() %}
+      {{ name }}: {{ value }}<br>
+      {% else %}
+      —
+      {% endfor %}
+    </td>
+    {% endfor %}
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>none</p>
+{% endif %}
+
+{# Filled in by Step 5 (images), Step 6 (PDF pages) and Step 9 (web). #}
+<h2>Images</h2>
+<p>none</p>
+<h2>PDF pages</h2>
+<p>none</p>
+<h2>Web</h2>
+<p>none</p>
+
+<h2>Files</h2>
+<ul>
+  {% for name, available in links %}
+  <li>
+    {% if available %}
+    <a href="/_debug/files/{{ record.request_id }}/{{ name }}">{{ name }}</a>
+    {% else %}
+    {{ name }}: not available (turned off or failed to write)
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}
