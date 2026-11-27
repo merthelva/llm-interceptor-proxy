@@ -35,6 +35,7 @@ class AttachmentRef:
 @dataclass
 class CountResult:
     tokens: int | None  # None means counting failed
+    error: str | None = None  # why it failed, for the request log
 
 
 class ProviderAdapter(Protocol):

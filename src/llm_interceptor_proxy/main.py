@@ -17,9 +17,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from llm_interceptor_proxy.pipeline import handle_messages
 from llm_interceptor_proxy.policy import HeaderError, build_policy, load_config
 from llm_interceptor_proxy.providers.anthropic import AnthropicAdapter, error_response
 from llm_interceptor_proxy.settings import load_settings
+from llm_interceptor_proxy.storage import Storage
 
 VERSION = version("llm-interceptor-proxy")
 
@@ -58,6 +60,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     timeout = httpx.Timeout(connect=10, read=600, write=60, pool=10)
     async with httpx.AsyncClient(timeout=timeout) as client:
         app.state.config = config
+        app.state.storage = Storage()  # logs/ and debug/ in the folder the server runs from
         app.state.adapter = AnthropicAdapter(
             client,
             api_key=settings.anthropic_api_key.get_secret_value(),
@@ -117,17 +120,9 @@ async def messages(request: Request) -> Response:
             400, "invalid_request_error", "Content-Type: must be application/json"
         )
 
-    # Temporary, removed in Step 2: forwarding a count-only request would cost money.
-    if policy.count_only:
-        return error_response(
-            400,
-            "invalid_request_error",
-            "X-Proxy-Count-Only: count-only arrives in Step 2; nothing was sent to Anthropic",
-        )
-
     body = _parse_body(await request.body())
     if body is None:
         return error_response(400, "invalid_request_error", "Request body is not valid JSON")
 
-    adapter: AnthropicAdapter = request.app.state.adapter
-    return await adapter.forward(body, headers, stream=body.get("stream") is True)
+    state = request.app.state
+    return await handle_messages(body, headers, policy, state.adapter, state.config, state.storage)

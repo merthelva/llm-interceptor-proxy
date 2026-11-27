@@ -188,16 +188,6 @@ def test_invalid_json_is_400_and_not_forwarded(client: TestClient, content: byte
 
 
 @respx.mock
-def test_count_only_is_rejected_and_never_forwarded(client: TestClient) -> None:
-    """Step 1 only: counting arrives in Step 2. Forwarding here would cost money."""
-    route = respx.post(URL).respond(200, json={})
-    response = client.post("/v1/messages", json=BODY, headers={"X-Proxy-Count-Only": "true"})
-    assert response.status_code == 400
-    assert "count-only arrives in Step 2" in response.json()["error"]["message"]
-    assert not route.called
-
-
-@respx.mock
 @pytest.mark.parametrize(
     "content_type",
     [

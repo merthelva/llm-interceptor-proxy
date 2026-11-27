@@ -4,6 +4,7 @@ JS analogy: a Vitest `setupFiles` module.
 """
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +15,10 @@ TEST_KEY = "sk-ant-test-key"
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
+    # Run in an empty folder, so logs and debug files never land in the project. There is no
+    # optimizer.toml there, so the app uses its built-in defaults.
+    monkeypatch.chdir(tmp_path)
     # Environment variables win over the secrets file, so tests never use the real key.
     monkeypatch.setenv("ANTHROPIC_API_KEY", TEST_KEY)
     # `with` runs the app's startup and shutdown code.
