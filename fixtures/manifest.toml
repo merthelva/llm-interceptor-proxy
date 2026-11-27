@@ -1,0 +1,79 @@
+# Written by scripts/make_fixtures.py. `make fixtures` REPLACES this whole file, so any
+# case added here by hand is deleted. Add lasting cases in that script.
+
+[[case]]
+id = "large_photo"
+kind = "image"
+path = "fixtures/generated/large_photo.jpg"
+question = "What is the invoice total shown in the image?"
+expected = "4,250"
+
+[[case]]
+id = "screenshot_borders"
+kind = "image"
+path = "fixtures/generated/screenshot_borders.png"
+question = "What is the status of order A-1093?"
+expected = "SHIPPED"
+
+[[case]]
+id = "text_only"
+kind = "pdf"
+path = "fixtures/generated/text_only.pdf"
+question = "What is the project codename?"
+expected = "BLUE HERON"
+
+[[case]]
+id = "mixed_table"
+kind = "pdf"
+path = "fixtures/generated/mixed.pdf"
+question = "How many units of Widget B are listed?"
+expected = "340"
+
+[[case]]
+id = "mixed_chart"
+kind = "pdf"
+path = "fixtures/generated/mixed.pdf"
+question = "Which quarter has the highest bar in the chart on page 2?"
+expected = "Q4"
+
+[[case]]
+id = "two_column"
+kind = "pdf"
+path = "fixtures/generated/two_column.pdf"
+question = "What is the annual budget?"
+expected = "1.8 million"
+
+[[case]]
+id = "complex_table"
+kind = "pdf"
+path = "fixtures/generated/complex_table.pdf"
+question = "What is the 2025 value for Region North?"
+expected = "7,412"
+
+[[case]]
+id = "scanned"
+kind = "pdf"
+path = "fixtures/generated/scanned.pdf"
+question = "What is the contract number?"
+expected = "KX-55821"
+
+[[case]]
+id = "web_python_wiki"
+kind = "web"
+url = "https://en.wikipedia.org/wiki/Python_(programming_language)"
+question = "Who designed Python according to this page?"
+expected = "Guido van Rossum"
+
+[[case]]
+id = "web_python_tutorial"
+kind = "web"
+url = "https://docs.python.org/3/tutorial/introduction.html"
+question = "Which character starts a comment in Python according to this page?"
+expected = "#"
+
+[[case]]
+id = "web_mdn_img"
+kind = "web"
+url = "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/img"
+question = "Which attribute provides alternative text for an image?"
+expected = "alt"
