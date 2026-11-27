@@ -79,6 +79,7 @@ class PdfRules(_Frozen):
     table_validation: bool = True
     table_max_none_ratio: float = 0.10
     table_max_empty_ratio: float = 0.30
+    table_search_max_grid: int = 5000  # horizontal x vertical line positions
     min_text_coverage: float = 0.90
     two_column_detection: bool = True
     vector_object_threshold: int = 200

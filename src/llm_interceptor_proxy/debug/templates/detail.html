@@ -81,9 +81,55 @@
 {% else %}
 <p>none</p>
 {% endfor %}
-{# Filled in by Step 6 (PDF pages) and Step 9 (web). #}
 <h2>PDF pages</h2>
+{% for pdf in pdfs %}
+<h3>{{ pdf.decision.id }}: {{ pdf.decision.action }}</h3>
+<p>{{ pdf.decision.reason }}</p>
+{% if pdf.mode %}
+<p>mode: {{ pdf.mode }}. "planned output" is what Step 7 would send; nothing has been changed yet.</p>
+{% endif %}
+{% if pdf.ignored %}
+<p>forced pages that this PDF does not have: {{ pdf.ignored }}</p>
+{% endif %}
+{% if pdf.pages %}
+<table>
+  <tr><th>page</th><th>class</th><th>planned output</th><th>reason</th><th>features</th><th>text</th></tr>
+  {% for row in pdf.pages %}
+  <tr>
+    <td>{{ row.page }}</td>
+    <td>{{ row["class"] }}</td>
+    <td>{{ row.output }}</td>
+    <td>{{ row.reason }}</td>
+    <td>
+      {% for name, value in row.features.items() %}
+      {{ name }}: {{ "not checked" if value is none else (value | round(3) if value is float else value) }}<br>
+      {% endfor %}
+    </td>
+    <td>
+      {% if row.removed %}
+      <details>
+        <summary>removed header/footer lines ({{ row.removed | length }})</summary>
+        <pre>{% for line in row.removed %}{{ line }}
+{% endfor %}</pre>
+      </details>
+      {% endif %}
+      {% if row.markdown is none %}
+      Markdown: not available (turned off or failed to write)
+      {% else %}
+      <details>
+        <summary>page Markdown</summary>
+        <pre>{{ row.markdown }}</pre>
+      </details>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% else %}
 <p>none</p>
+{% endfor %}
+{# Filled in by Step 9. #}
 <h2>Web</h2>
 <p>none</p>
 

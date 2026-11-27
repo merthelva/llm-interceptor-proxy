@@ -40,6 +40,7 @@ force_image_pages = []
 table_validation = true
 table_max_none_ratio = 0.10
 table_max_empty_ratio = 0.30
+table_search_max_grid = 5000
 min_text_coverage = 0.90
 two_column_detection = true
 vector_object_threshold = 200

@@ -62,6 +62,10 @@ def optimized_artifact(attachment_id: str, media_type: str) -> str:
     return f"optimized/{attachment_id}/image.{_extension(media_type)}"
 
 
+def page_artifact(attachment_id: str, page: int) -> str:
+    return f"optimized/{attachment_id}/page-{page:03}.md"
+
+
 def _decode(data: str) -> bytes | None:
     try:
         return base64.b64decode(data, validate=True)
@@ -132,10 +136,12 @@ class Storage:
         optimized: dict,
         decisions: list[dict],
         outputs: dict[str, tuple[bytes, str]] | None = None,
+        texts: dict[str, str] | None = None,
     ) -> None:
         """Save both request bodies, with every base64 attachment moved out into a file.
 
         `outputs` holds the optimized images: attachment id -> (bytes, media type).
+        `texts` holds text files: a path made by `page_artifact` -> its content.
         """
         outputs = outputs or {}
         folder = self.debug_dir / request_id
@@ -188,6 +194,10 @@ class Storage:
             target = folder / optimized_artifact(name, media_type)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
+        for relative, text in (texts or {}).items():
+            target = folder / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8", errors="backslashreplace")
         _write_json(folder / "original_request.json", redact(original, (), True))
         _write_json(folder / "optimized_request.json", redact(optimized, (), False))
         _write_json(folder / "decisions.json", decisions)

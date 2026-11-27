@@ -234,8 +234,11 @@ class AnthropicAdapter:
         return skipped
 
     def keep_original_reason(self, body: dict, ref: AttachmentRef) -> str | None:
-        """Why this image must reach the API exactly as sent, or None."""
-        if ref.kind != "image":
+        """Why this attachment must reach the API exactly as sent, or None."""
+        if ref.kind == "pdf":
+            citations = ref.block.get("citations")
+            if isinstance(citations, dict) and citations.get("enabled") is True:
+                return "citations enabled; document block must be preserved"
             return None
         transformations = ref.block.get("transformations")
         if isinstance(transformations, dict) and transformations.get("oversized_image") == "error":

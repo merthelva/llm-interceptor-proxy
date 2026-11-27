@@ -446,10 +446,11 @@ def test_base64_is_replaced_and_saved(
         assert ENCODED not in text
         for name in names:
             assert f"<base64 {len(PIXELS)} bytes → originals/{name}>" in text
-    # The two fake images cannot be read, so they are kept. PDFs get no decision yet.
+    # None of the three fake files can be read, so all are kept and say why.
     decisions = json.loads((folder / "decisions.json").read_text())
     assert [(d["id"], d["action"]) for d in decisions] == [
         ("m0.b0", "error"),
+        ("m0.b1", "error"),
         ("m0.b2.t0", "error"),
     ]
     assert ENCODED not in (tmp_path / "logs" / "requests.jsonl").read_text()

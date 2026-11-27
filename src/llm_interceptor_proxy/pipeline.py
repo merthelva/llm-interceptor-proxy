@@ -9,7 +9,7 @@ import copy
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
 from PIL import UnidentifiedImageError
@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, Response
 
 from llm_interceptor_proxy.models import AttachmentDecision, Metrics, RequestRecord
 from llm_interceptor_proxy.optimizers.image import ImageResult, optimize_image
+from llm_interceptor_proxy.optimizers.pdf import analyze_pdf
 from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy, ImageConfig
 from llm_interceptor_proxy.providers.anthropic import (
     AnthropicAdapter,
@@ -30,13 +31,20 @@ from llm_interceptor_proxy.storage import (
     new_request_id,
     optimized_artifact,
     original_artifact,
+    page_artifact,
 )
 from llm_interceptor_proxy.tokens import Tier, model_tier
 
 _MAX_REASON_LENGTH = 300
 
-# Optimized images by attachment id, kept so they can be saved as debug files.
-Outputs = dict[str, tuple[bytes, str]]
+
+@dataclass
+class Outputs:
+    """What the optimizers made, kept so it can be saved as debug files."""
+
+    images: dict[str, tuple[bytes, str]] = field(default_factory=dict)  # by attachment id
+    texts: dict[str, str] = field(default_factory=dict)  # by file path in the debug folder
+
 
 logger = logging.getLogger("uvicorn.error")  # shows up in the `make dev` terminal
 
@@ -112,7 +120,7 @@ async def _optimize_one(run: _ImageRun, working: dict, ref: AttachmentRef) -> At
         if result.action == "optimized":
             part = ImagePart(result.data, result.media_type)
             run.adapter.replace_attachment(working, ref, [part])
-            run.outputs[name] = (part.data, part.media_type)
+            run.outputs.images[name] = (part.data, part.media_type)
             artifacts.append(optimized_artifact(name, part.media_type))
         return AttachmentDecision(
             id=name,
@@ -127,7 +135,88 @@ async def _optimize_one(run: _ImageRun, working: dict, ref: AttachmentRef) -> At
     except UnidentifiedImageError:  # its own message only shows a memory address
         return unchanged("error", "not a readable JPEG, PNG, GIF or WebP image")
     except Exception as error:  # a request never fails because of an optimizer
-        return unchanged("error", f"{type(error).__name__}: {error}"[:_MAX_REASON_LENGTH])
+        return unchanged("error", _error_reason(error))
+
+
+def _error_reason(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"[:_MAX_REASON_LENGTH]
+
+
+async def _analyze_pdf(
+    policy: EffectivePolicy,
+    adapter: AnthropicAdapter,
+    save_files: bool,
+    outputs: Outputs,
+    body: dict,
+    ref: AttachmentRef,
+) -> AttachmentDecision:
+    """Record what would be done with each page. In Step 6 the PDF itself is not changed."""
+    assert policy.pdf is not None  # only level "off" has no PDF settings
+    name = attachment_id(ref.path)
+    source = ref.block["source"]
+    original = original_artifact(name, source.get("media_type"))
+    size: int | None = None
+
+    def decision(
+        action: str,
+        reason: str,
+        pages: int | None = None,
+        details: dict | None = None,
+        files: list[str] | None = None,
+    ) -> AttachmentDecision:
+        return AttachmentDecision.model_validate(
+            {
+                "id": name,
+                "kind": "pdf",
+                "action": action,
+                "reason": reason,
+                "before": Metrics(bytes=size, pages=pages),
+                "after": Metrics(),
+                "details": details or {},
+                "artifacts": [original, *(files or [])] if save_files else [],
+            }
+        )
+
+    try:
+        if policy.pdf.mode == "passthrough":
+            return decision("passthrough", "PDF mode is passthrough")
+        keep = adapter.keep_original_reason(body, ref)
+        if keep:
+            return decision("passthrough", keep)
+        data = base64.b64decode(source["data"], validate=True)
+        size = len(data)
+        # In a separate thread: reading a long PDF takes many seconds.
+        analysis = await asyncio.to_thread(
+            analyze_pdf,
+            data,
+            policy.pdf_rules,
+            policy.pdf.mode,
+            policy.pdf.complex_page_strategy,
+        )
+        if analysis.skip_reason:
+            return decision("passthrough", analysis.skip_reason, analysis.page_count)
+        pages, files = [], []
+        for page in analysis.pages:
+            entry = asdict(page)
+            markdown = entry.pop("markdown")  # goes into a file, not into the log
+            entry["class"] = entry.pop("page_class")
+            entry["artifacts"] = []
+            if save_files:
+                path = page_artifact(name, page.page)
+                outputs.texts[path] = markdown
+                entry["artifacts"].append(path)
+                files.append(path)
+            pages.append(entry)
+        details = {
+            "mode": policy.pdf.mode,
+            "pages": pages,
+            "ignored_forced_pages": analysis.ignored_forced_pages,
+        }
+        return decision(
+            "passthrough", "analysis only (Step 6)", analysis.page_count, details, files
+        )
+    except Exception as error:  # a request never fails because of an optimizer
+        return decision("error", _error_reason(error))
 
 
 async def _optimize(
@@ -138,7 +227,7 @@ async def _optimize(
     working: dict,
 ) -> Outputs:
     """Change `working` in place and record a decision for each attachment looked at."""
-    outputs: Outputs = {}
+    outputs = Outputs()
     if policy.image is None:  # level "off"
         return outputs
     for item in adapter.find_skipped(working):
@@ -156,10 +245,14 @@ async def _optimize(
         adapter, policy.image, model_tier(record.model), config.general.debug_artifacts, outputs
     )
     for ref in adapter.find_attachments(working):
-        # PDFs are handled from Step 6. Each image is swapped for exactly one image, so the
+        # Each image is swapped for exactly one image and PDFs are not changed yet, so the
         # positions of the attachments still to come do not change.
         if ref.kind == "image":
             record.decisions.append(await _optimize_one(run, working, ref))
+        else:
+            record.decisions.append(
+                await _analyze_pdf(policy, adapter, run.save_files, outputs, working, ref)
+            )
     return outputs
 
 
@@ -223,7 +316,9 @@ def _save(
         return
     try:
         decisions = [decision.model_dump() for decision in record.decisions]
-        storage.write_artifacts(record.request_id, original, working, decisions, outputs)
+        storage.write_artifacts(
+            record.request_id, original, working, decisions, outputs.images, outputs.texts
+        )
     except Exception as error:
         logger.warning("%s: could not write debug files: %r", record.request_id, error)
 

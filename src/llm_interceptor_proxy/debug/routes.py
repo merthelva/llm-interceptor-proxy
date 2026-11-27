@@ -18,6 +18,7 @@ from llm_interceptor_proxy.providers.anthropic import error_response
 from llm_interceptor_proxy.storage import Storage, is_request_id
 
 LIST_LIMIT = 200
+PAGE_TEXT_LIMIT = 20_000  # characters of one page's Markdown shown on the detail page
 
 # Sent with every page and file. In order: do not guess a file's type; do not let other
 # sites embed it; keep no copy in the browser cache; do not tell other sites this address.
@@ -143,6 +144,63 @@ def _image_rows(storage: Storage, record: RequestRecord) -> list[dict]:
     return rows
 
 
+def _page_text(storage: Storage, request_id: str, names: object) -> str | None:
+    """The start of a page's saved Markdown, or None if there is nothing safe to read."""
+    for name in names if isinstance(names, list) else []:
+        if not (isinstance(name, str) and name.endswith(".md")):
+            continue
+        # The name comes from the log, so it goes through the same guard as a URL.
+        target = _artifact_path(storage, request_id, name)
+        if target is None:
+            continue
+        try:
+            with target.open(encoding="utf-8", errors="replace") as file:
+                text = file.read(PAGE_TEXT_LIMIT + 1)  # never more than this into memory
+        except OSError:
+            continue
+        if len(text) > PAGE_TEXT_LIMIT:
+            return text[:PAGE_TEXT_LIMIT] + "\n[... shortened by the viewer]"
+        return text
+    return None
+
+
+def _pdf_rows(storage: Storage, record: RequestRecord) -> list[dict]:
+    """One entry per PDF, each with one row per analyzed page."""
+    documents = []
+    for decision in record.decisions:
+        if decision.kind != "pdf":
+            continue
+        # `details` is read back from the log, which could have been edited: check shapes.
+        entries = decision.details.get("pages")
+        pages = []
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            features = entry.get("features")
+            removed = entry.get("removed_lines")
+            pages.append(
+                {
+                    "page": entry.get("page"),
+                    "class": entry.get("class"),
+                    "output": entry.get("output"),
+                    "reason": entry.get("reason"),
+                    "features": features if isinstance(features, dict) else {},
+                    "removed": removed if isinstance(removed, list) else [],
+                    "markdown": _page_text(storage, record.request_id, entry.get("artifacts")),
+                }
+            )
+        ignored = decision.details.get("ignored_forced_pages")
+        documents.append(
+            {
+                "decision": decision,
+                "mode": decision.details.get("mode"),
+                "pages": pages,
+                "ignored": ", ".join(map(str, ignored)) if isinstance(ignored, list) else "",
+            }
+        )
+    return documents
+
+
 def _artifact_path(storage: Storage, request_id: str, path: str) -> Path | None:
     """The saved file to serve, or None if it is missing or must not be served."""
     # The id comes from the URL too. Without this check, an id of ".." would move the
@@ -199,4 +257,5 @@ def detail(request: Request, request_id: str) -> Response:
         timings=_pretty(record.timings_ms),
         links=links,
         images=_image_rows(storage, record),
+        pdfs=_pdf_rows(storage, record),
     )
