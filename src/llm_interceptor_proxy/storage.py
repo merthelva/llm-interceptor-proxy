@@ -66,6 +66,11 @@ def page_artifact(attachment_id: str, page: int) -> str:
     return f"optimized/{attachment_id}/page-{page:03}.md"
 
 
+def pdf_image_artifact(attachment_id: str, filename: str) -> str:
+    """`filename` is made by the PDF optimizer from page and figure numbers only."""
+    return f"optimized/{attachment_id}/{filename}"
+
+
 def _decode(data: str) -> bytes | None:
     try:
         return base64.b64decode(data, validate=True)
@@ -135,21 +140,28 @@ class Storage:
         original: dict,
         optimized: dict,
         decisions: list[dict],
-        outputs: dict[str, tuple[bytes, str]] | None = None,
+        images: dict[str, bytes] | None = None,
         texts: dict[str, str] | None = None,
     ) -> None:
         """Save both request bodies, with every base64 attachment moved out into a file.
 
-        `outputs` holds the optimized images: attachment id -> (bytes, media type).
-        `texts` holds text files: a path made by `page_artifact` -> its content.
+        `images` and `texts` hold what the optimizers made: a file path inside the debug
+        folder (from the `*_artifact` functions) -> its content.
         """
-        outputs = outputs or {}
+        images = images or {}
         folder = self.debug_dir / request_id
         folder.mkdir(parents=True, exist_ok=True)
-        # What was saved at each position, so both bodies can point at the same file. The
-        # position is the key because one request can hold the same attachment twice.
-        saved: dict[KeyPath, tuple[str, str]] = {}
+        # Which file holds which content, so the optimized body can point at it. The key is
+        # the content, not the position: a PDF turned into several blocks moves everything
+        # after it. Lists, because one request can hold the same attachment twice.
+        saved: dict[str, list[str]] = {}  # base64 text -> notes, in the order saved
+        made: dict[bytes, list[str]] = {}  # new image bytes -> file paths
+        for relative, content in images.items():
+            made.setdefault(content, []).append(relative)
         unusual = 0
+
+        def next_of(names: list[str]) -> str:
+            return names.pop(0) if len(names) > 1 else names[0]
 
         def save(data: str, source: dict, path: KeyPath) -> str:
             nonlocal unusual
@@ -174,24 +186,21 @@ class Storage:
             copy = {k: redact(v, (*path, k), save_files) for k, v in value.items()}
             if _is_base64_source(value):
                 data = value["data"]
-                earlier = saved.get(path)
                 if save_files:
                     copy["data"] = save(data, value, path)
-                    saved[path] = (data, copy["data"])
-                elif earlier and earlier[0] == data:  # unchanged by the optimizers
-                    copy["data"] = earlier[1]
+                    saved.setdefault(data, []).append(copy["data"])
+                elif data in saved:  # unchanged by the optimizers
+                    copy["data"] = next_of(saved[data])
                 else:
                     content = _decode(data)
                     size = f"{len(content)} bytes" if content is not None else "invalid"
-                    name = _attachment_id(path)
-                    output = outputs.get(name) if name else None
-                    if name and output and output[0] == content:
-                        size += f" → {optimized_artifact(name, output[1])}"
+                    if content is not None and content in made:
+                        size += f" → {next_of(made[content])}"
                     copy["data"] = f"<base64 {size}>"
             return copy
 
-        for name, (content, media_type) in outputs.items():
-            target = folder / optimized_artifact(name, media_type)
+        for relative, content in images.items():
+            target = folder / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         for relative, text in (texts or {}).items():

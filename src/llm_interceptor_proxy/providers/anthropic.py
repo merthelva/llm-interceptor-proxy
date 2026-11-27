@@ -4,6 +4,7 @@ JS analogy: an API client module that wraps `fetch` for one vendor.
 """
 
 import base64
+import io
 import json
 import math
 from asyncio import sleep
@@ -11,6 +12,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Literal
 
 import httpx
+from PIL import Image
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
@@ -25,6 +27,12 @@ from llm_interceptor_proxy.providers.base import (
 # Claude clicks at pixel positions on screenshots when these tools are used, so shrinking a
 # screenshot would move every click. Matched by prefix to cover each dated version.
 _SCREEN_TOOL_PREFIXES = ("computer_", "browser_")
+
+# The API's image limits (vision docs). 100 is the strictest request limit (200k-context
+# models). Above 20 images a smaller per-image size applies; the docs advise 3000 px.
+_MAX_IMAGES = 100
+_MANY_IMAGES = 20
+_MANY_IMAGES_MAX_SIDE = 3000
 
 # The two retry headers tell client SDKs whether to retry, and how long to wait first.
 _RESPONSE_HEADERS = ("content-type", "request-id", "retry-after", "x-should-retry")
@@ -191,6 +199,35 @@ def _media_blocks(body: dict) -> Iterator[tuple[tuple[int, ...], dict]]:
                 yield (msg, position), block
 
 
+def _image_blocks(value: object) -> Iterator[dict]:
+    """Every image block the API would count, in any message and however deeply nested.
+
+    Only `content` lists are followed (messages, tool results, documents made of blocks), so
+    a tool's own input that happens to look like an image is not counted.
+    """
+    for _, item in _dicts(value):
+        if item.get("type") == "image":
+            yield item
+            continue
+        yield from _image_blocks(item.get("content"))
+        source = item.get("source")
+        if isinstance(source, dict):
+            yield from _image_blocks(source.get("content"))
+
+
+def _image_size(block: dict) -> tuple[int, int] | None:
+    """Width and height of a base64 image, read from its header. None if that is not possible."""
+    source = block.get("source")
+    if not isinstance(source, dict) or source.get("type") != "base64":
+        return None  # a URL or an uploaded file: the proxy never sees the pixels
+    try:
+        data = base64.b64decode(source["data"], validate=True)
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "GIF", "WEBP")) as image:
+            return image.size
+    except Exception:
+        return None
+
+
 def _classify(block: dict) -> tuple[Literal["image", "pdf"], str | None]:
     """The block's kind, and why it cannot be optimized (None if it can)."""
     source = block.get("source")
@@ -246,6 +283,31 @@ class AnthropicAdapter:
         for _, tool in _dicts(body.get("tools")):
             if str(tool.get("type", "")).startswith(_SCREEN_TOOL_PREFIXES):
                 return "computer-use or browser tool declared; resizing would move its clicks"
+        return None
+
+    def image_limit_reason(self, body: dict, added: int) -> str | None:
+        """Why adding `added` images could make the API reject the request, or None."""
+        if added == 0:
+            return None
+        images = list(_image_blocks(body.get("messages")))
+        total = len(images) + added
+        if total > _MAX_IMAGES:
+            return (
+                f"replacing it would put {total} images in the request (limit used: {_MAX_IMAGES})"
+            )
+        if total > _MANY_IMAGES:
+            for block in images:
+                size = _image_size(block)
+                if size is None or max(size) > _MANY_IMAGES_MAX_SIDE:
+                    problem = (
+                        "cannot be measured"
+                        if size is None
+                        else f"has a side over {_MANY_IMAGES_MAX_SIDE} px"
+                    )
+                    return (
+                        f"replacing it would put {total} images in the request (over "
+                        f"{_MANY_IMAGES}) while another image {problem}"
+                    )
         return None
 
     def replace_attachment(self, body: dict, ref: AttachmentRef, parts: list[Part]) -> None:

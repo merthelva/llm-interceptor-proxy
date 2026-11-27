@@ -493,23 +493,14 @@ def analyzed(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 @pytest.mark.parametrize("level", ["balanced", "aggressive"])
-def test_the_pdf_is_forwarded_unchanged(
+def test_every_page_decision_is_recorded(
     client: TestClient, fake: respx.MockRouter, tmp_path: Path, fixtures_dir: Path, level: str
 ) -> None:
     data = (fixtures_dir / "mixed.pdf").read_bytes()
-    block = document(data, title="Mixed", cache_control={"type": "ephemeral"})
-    body = request_with(block)
+    body = request_with(document(data, title="Mixed"))
     post(client, body, **{"X-Optimize-Level": level, "X-PDF-Force-Image-Pages": "1"})
-    for route in ("messages", "count"):
-        for call in fake[route].calls:
-            assert json.loads(call.request.content)["messages"] == body["messages"]
     [decision] = records(tmp_path)[0]["decisions"]
-    assert (decision["id"], decision["kind"], decision["action"], decision["reason"]) == (
-        "m0.b0",
-        "pdf",
-        "passthrough",
-        "analysis only (Step 6)",
-    )
+    assert (decision["id"], decision["kind"], decision["action"]) == ("m0.b0", "pdf", "optimized")
     assert decision["before"]["pages"] == 6 and decision["before"]["bytes"] == len(data)
     pages = decision["details"]["pages"]
     assert [p["class"] for p in pages][:2] == ["FORCED_IMAGE", "TEXT_WITH_FIGURES"]

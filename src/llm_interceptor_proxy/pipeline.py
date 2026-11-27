@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response
 
 from llm_interceptor_proxy.models import AttachmentDecision, Metrics, RequestRecord
 from llm_interceptor_proxy.optimizers.image import ImageResult, optimize_image
-from llm_interceptor_proxy.optimizers.pdf import analyze_pdf
+from llm_interceptor_proxy.optimizers.pdf import analyze_pdf, build_output, count_new_images
 from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy, ImageConfig
 from llm_interceptor_proxy.providers.anthropic import (
     AnthropicAdapter,
@@ -32,6 +32,7 @@ from llm_interceptor_proxy.storage import (
     optimized_artifact,
     original_artifact,
     page_artifact,
+    pdf_image_artifact,
 )
 from llm_interceptor_proxy.tokens import Tier, model_tier
 
@@ -42,7 +43,7 @@ _MAX_REASON_LENGTH = 300
 class Outputs:
     """What the optimizers made, kept so it can be saved as debug files."""
 
-    images: dict[str, tuple[bytes, str]] = field(default_factory=dict)  # by attachment id
+    images: dict[str, bytes] = field(default_factory=dict)  # by file path in the debug folder
     texts: dict[str, str] = field(default_factory=dict)  # by file path in the debug folder
 
 
@@ -120,7 +121,7 @@ async def _optimize_one(run: _ImageRun, working: dict, ref: AttachmentRef) -> At
         if result.action == "optimized":
             part = ImagePart(result.data, result.media_type)
             run.adapter.replace_attachment(working, ref, [part])
-            run.outputs.images[name] = (part.data, part.media_type)
+            run.outputs.images[optimized_artifact(name, part.media_type)] = part.data
             artifacts.append(optimized_artifact(name, part.media_type))
         return AttachmentDecision(
             id=name,
@@ -142,16 +143,17 @@ def _error_reason(error: Exception) -> str:
     return f"{type(error).__name__}: {error}"[:_MAX_REASON_LENGTH]
 
 
-async def _analyze_pdf(
+async def _optimize_pdf(
     policy: EffectivePolicy,
     adapter: AnthropicAdapter,
+    tier: Tier,
     save_files: bool,
     outputs: Outputs,
     body: dict,
     ref: AttachmentRef,
 ) -> AttachmentDecision:
-    """Record what would be done with each page. In Step 6 the PDF itself is not changed."""
-    assert policy.pdf is not None  # only level "off" has no PDF settings
+    """Replace one PDF with text and pictures. Whatever goes wrong, the PDF stays as sent."""
+    assert policy.pdf is not None and policy.image is not None  # only level "off" has none
     name = attachment_id(ref.path)
     source = ref.block["source"]
     original = original_artifact(name, source.get("media_type"))
@@ -163,6 +165,8 @@ async def _analyze_pdf(
         pages: int | None = None,
         details: dict | None = None,
         files: list[str] | None = None,
+        estimate: int | None = None,
+        after: Metrics | None = None,
     ) -> AttachmentDecision:
         return AttachmentDecision.model_validate(
             {
@@ -170,8 +174,8 @@ async def _analyze_pdf(
                 "kind": "pdf",
                 "action": action,
                 "reason": reason,
-                "before": Metrics(bytes=size, pages=pages),
-                "after": Metrics(),
+                "before": Metrics(bytes=size, pages=pages, est_tokens=estimate),
+                "after": after or Metrics(),
                 "details": details or {},
                 "artifacts": [original, *(files or [])] if save_files else [],
             }
@@ -195,7 +199,8 @@ async def _analyze_pdf(
         )
         if analysis.skip_reason:
             return decision("passthrough", analysis.skip_reason, analysis.page_count)
-        pages, files = [], []
+        mode, strategy = policy.pdf.mode, policy.pdf.complex_page_strategy
+        pages, texts = [], {}
         for page in analysis.pages:
             entry = asdict(page)
             markdown = entry.pop("markdown")  # goes into a file, not into the log
@@ -203,17 +208,66 @@ async def _analyze_pdf(
             entry["artifacts"] = []
             if save_files:
                 path = page_artifact(name, page.page)
-                outputs.texts[path] = markdown
+                texts[path] = markdown
                 entry["artifacts"].append(path)
-                files.append(path)
             pages.append(entry)
-        details = {
-            "mode": policy.pdf.mode,
+        details: dict = {
+            "mode": mode,
             "pages": pages,
             "ignored_forced_pages": analysis.ignored_forced_pages,
         }
+        files = list(texts)
+
+        # Checked before drawing: there is no point making pictures that cannot be sent.
+        limit = adapter.image_limit_reason(body, count_new_images(analysis, mode, strategy))
+        if limit:
+            outputs.texts.update(texts)
+            return decision("passthrough", limit, analysis.page_count, details, files)
+
+        title, context = ref.block.get("title"), ref.block.get("context")
+        built = await asyncio.to_thread(
+            build_output,
+            data,
+            analysis,
+            policy.pdf_rules,
+            mode,
+            strategy,
+            policy.image,
+            tier,
+            title if isinstance(title, str) and title else "document.pdf",
+            context if isinstance(context, str) else None,
+        )
+        images = {}
+        if save_files:
+            for picture in built.pictures:
+                path = pdf_image_artifact(name, picture.filename)
+                images[path] = picture.image.data
+                pages[picture.page - 1]["artifacts"].append(path)
+                files.append(path)
+        details["estimate"] = {"before": built.estimate_before, "after": built.estimate_after}
+
+        if built.has_gain:
+            # The only line that changes the request. Everything above can fail safely.
+            adapter.replace_attachment(body, ref, built.parts)
+            action = "optimized"
+            reason = f"{mode}: {built.pages_kept} of {analysis.page_count} pages kept"
+            after = Metrics(
+                bytes=built.bytes_after,
+                pages=built.pages_kept,
+                est_tokens=built.estimate_after,
+            )
+        else:
+            action, reason, after = "passthrough", "no estimated gain", None
+        outputs.texts.update(texts)
+        outputs.images.update(images)
         return decision(
-            "passthrough", "analysis only (Step 6)", analysis.page_count, details, files
+            action,
+            reason,
+            analysis.page_count,
+            details,
+            files,
+            estimate=built.estimate_before,
+            after=after,
         )
     except Exception as error:  # a request never fails because of an optimizer
         return decision("error", _error_reason(error))
@@ -244,15 +298,21 @@ async def _optimize(
     run = _ImageRun(
         adapter, policy.image, model_tier(record.model), config.general.debug_artifacts, outputs
     )
-    for ref in adapter.find_attachments(working):
-        # Each image is swapped for exactly one image and PDFs are not changed yet, so the
-        # positions of the attachments still to come do not change.
+    refs = adapter.find_attachments(working)
+    done: dict[tuple[int, ...], AttachmentDecision] = {}
+    # Images first: each is swapped for exactly one image, so nothing moves. It also means the
+    # image limits below are checked against the images as they will be sent.
+    for ref in refs:
         if ref.kind == "image":
-            record.decisions.append(await _optimize_one(run, working, ref))
-        else:
-            record.decisions.append(
-                await _analyze_pdf(policy, adapter, run.save_files, outputs, working, ref)
+            done[ref.path] = await _optimize_one(run, working, ref)
+    # Then PDFs, last one first: a PDF turns into several blocks, which moves everything after
+    # it. Going backwards, whatever moves has already been handled.
+    for ref in reversed(refs):
+        if ref.kind == "pdf":
+            done[ref.path] = await _optimize_pdf(
+                policy, adapter, run.tier, run.save_files, outputs, working, ref
             )
+    record.decisions.extend(done[ref.path] for ref in refs)  # in the order they were sent
     return outputs
 
 

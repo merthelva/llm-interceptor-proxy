@@ -1,13 +1,15 @@
-"""Looks at each page of a PDF and decides what should be sent for it (spec 7.2).
+"""Decides what to send for each page of a PDF, then builds it (spec 7.2).
 
-Step 6 only decides: nothing here changes a request. A PDF comes from a client, so it is not
-trusted. Anything that cannot be read raises, and the pipeline then keeps the original.
+Nothing here touches a request: the pipeline decides whether the result replaces the PDF. A
+PDF comes from a client, so it is not trusted. Anything that cannot be read or drawn raises,
+and the pipeline then keeps the original.
 
-JS analogy: a pure function that takes a file and returns a typed report, like a linter.
+JS analogy: pure functions that take a file and return a typed report, then the new content.
 """
 
 import io
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import cache
@@ -17,9 +19,19 @@ import pdfplumber
 from markitdown import MarkItDown, StreamInfo
 from pdfplumber.page import Page
 from pdfplumber.utils.clustering import cluster_list
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
-from llm_interceptor_proxy.policy import MAX_PAGE, ComplexStrategy, PdfMode, PdfRules
+from llm_interceptor_proxy.optimizers.image import ImageResult, optimize_image
+from llm_interceptor_proxy.policy import (
+    MAX_PAGE,
+    ComplexStrategy,
+    ImageConfig,
+    PdfMode,
+    PdfRules,
+)
+from llm_interceptor_proxy.providers.base import ImagePart, Part, TextPart
+from llm_interceptor_proxy.tokens import Tier
 
 PageClass = Literal["FORCED_IMAGE", "BLANK", "SCANNED", "COMPLEX", "TEXT_WITH_FIGURES", "TEXT"]
 
@@ -33,6 +45,23 @@ _SNAP_POINTS = 3
 
 # What Markdown can put in front of a line: headings, list items, quotes, table rows.
 _MARKDOWN_PREFIX = "#*->| "
+
+# Page pictures: the API fits PDF page images within these standard-tier limits (spec 7.2.6).
+_PAGE_PICTURE_EDGE = 1568
+_PAGE_PICTURE_TOKENS = 1568
+# Cutting out a figure first draws the whole page. This caps that drawing's longest side, so
+# a huge page cannot ask for gigabytes of memory.
+_MAX_RENDER_EDGE = 4000
+# PDFium, which draws the pages, must not be used by two threads at once.
+_RENDER_LOCK = threading.Lock()
+
+# Annotations that show no text of their own on the page. Any other kind (form field, note,
+# stamp ...) can show text that is missing from the extracted Markdown.
+_HARMLESS_ANNOTATIONS = ("/Link", "/Popup")
+
+# Used by the no-gain guard (7.2.8): rough costs, not real counts.
+_CHARS_PER_TOKEN = 4
+_API_PAGE_IMAGE_TOKENS = 1568
 
 
 @dataclass
@@ -63,7 +92,7 @@ class _Page:
 class PageDecision:
     page: int  # counted from 1
     page_class: PageClass
-    output: str  # what Step 7 will send for this page
+    output: str  # what is built for this page
     reason: str
     features: PageFeatures
     removed_lines: list[str]
@@ -139,16 +168,31 @@ def _is_inside(item: dict[str, Any], box: tuple[float, float, float, float]) -> 
     return item["x0"] >= x0 and item["x1"] <= x1 and item["top"] >= top and item["bottom"] <= bottom
 
 
-def _image_sizes(page: Page) -> list[tuple[float, float]]:
-    """Width and height of the part of each picture that is on the page."""
+Box = tuple[float, float, float, float]  # left, top, right, bottom
+
+
+def _image_boxes(page: Page) -> list[Box]:
+    """The part of each picture that is on the page."""
     left, top, right, bottom = page.bbox
-    return [
-        (
-            max(0.0, min(image["x1"], right) - max(image["x0"], left)),
-            max(0.0, min(image["bottom"], bottom) - max(image["top"], top)),
-        )
-        for image in page.images
+    boxes = []
+    for image in page.images:
+        x0, y0 = max(image["x0"], left), max(image["top"], top)
+        x1, y1 = min(image["x1"], right), min(image["bottom"], bottom)
+        boxes.append((x0, y0, max(x0, x1), max(y0, y1)))
+    return boxes
+
+
+def _figure_boxes(page: Page, rules: PdfRules) -> list[Box]:
+    """The pictures big enough to be worth keeping, from top to bottom, then left to right."""
+    area = page.width * page.height
+    figures = [
+        (x0, top, x1, bottom)
+        for x0, top, x1, bottom in _image_boxes(page)
+        if (x1 - x0) * (bottom - top) / area >= rules.figure_min_area_ratio
+        and x1 - x0 >= _MIN_FIGURE_SIDE
+        and bottom - top >= _MIN_FIGURE_SIDE
     ]
+    return sorted(figures, key=lambda box: (box[1], box[0]))
 
 
 @cache  # built once, on the first PDF: loading it takes a while
@@ -192,22 +236,16 @@ def _read_page(page: Page, markdown: str, rules: PdfRules) -> _Page:
         not any(_is_inside(item, table.bbox) for table in tables)
         for item in [*page.curves, *page.rects, *page.lines]
     )
-    sizes = _image_sizes(page)
-    figures = sum(
-        width * height / area >= rules.figure_min_area_ratio
-        and width >= _MIN_FIGURE_SIDE
-        and height >= _MIN_FIGURE_SIDE
-        for width, height in sizes
-    )
+    boxes = _image_boxes(page)
     markdown_alnum = _alnum(markdown)
     features = PageFeatures(
         alnum=alnum,
         coverage=min(1.0, markdown_alnum / alnum) if alnum else 1.0,
         tables_total=None if skipped_search else len(tables),
         tables_valid=valid,
-        image_count=len(sizes),
-        figures=figures,
-        image_area_ratio=sum(width * height for width, height in sizes) / area,
+        image_count=len(boxes),
+        figures=len(_figure_boxes(page, rules)),
+        image_area_ratio=sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes) / area,
         vector_objects=vector_objects,
         two_column=rules.two_column_detection and is_two_column(page, rules.header_footer_zone),
     )
@@ -321,27 +359,76 @@ def _classify(number: int, page: _Page, rules: PdfRules) -> tuple[PageClass, str
     return "TEXT", "no figures and no complex condition"
 
 
+@dataclass(frozen=True)
+class _Plan:
+    """What one page turns into. The label and the built content both come from this."""
+
+    output: str  # the label shown in the log and the debug viewer
+    markdown: bool = False
+    picture: Literal["page", "figures"] | None = None
+    placeholder: str | None = None  # text that stands in for the whole page
+    mark_omitted_figures: bool = False
+    dropped: bool = False
+
+
+def _plan(page_class: PageClass, number: int, mode: PdfMode, strategy: ComplexStrategy) -> _Plan:
+    if page_class == "BLANK":
+        return _Plan("dropped", dropped=True)
+    if page_class == "TEXT":
+        return _Plan("markdown", markdown=True)
+    if mode == "text-only":
+        if page_class == "SCANNED":
+            placeholder = f"[Page {number}: no text layer; omitted in text-only mode]"
+            return _Plan(placeholder, placeholder=placeholder)
+        if page_class == "TEXT_WITH_FIGURES":
+            return _Plan(
+                "markdown + [Figure omitted] per figure", markdown=True, mark_omitted_figures=True
+            )
+        return _Plan("markdown", markdown=True)
+    if page_class == "TEXT_WITH_FIGURES":
+        return _Plan("markdown + one cropped image per figure", markdown=True, picture="figures")
+    if page_class == "COMPLEX" and strategy == "image+text":
+        return _Plan("page image + markdown", markdown=True, picture="page")
+    return _Plan("page image", picture="page")
+
+
 def _planned_output(
     page_class: PageClass, number: int, mode: PdfMode, strategy: ComplexStrategy
 ) -> str:
-    if page_class == "BLANK":
-        return "dropped"
-    if page_class == "TEXT":
-        return "markdown"
-    if mode == "text-only":
-        if page_class == "SCANNED":
-            return f"[Page {number}: no text layer; omitted in text-only mode]"
-        if page_class == "TEXT_WITH_FIGURES":
-            return "markdown + [Figure omitted] per figure"
-        return "markdown"
-    if page_class == "TEXT_WITH_FIGURES":
-        return "markdown + one cropped image per figure"
-    if page_class == "COMPLEX" and strategy == "image+text":
-        return "page image + markdown"
-    return "page image"
+    return _plan(page_class, number, mode, strategy).output
+
+
+def count_new_images(analysis: PdfAnalysis, mode: PdfMode, strategy: ComplexStrategy) -> int:
+    """How many images the replacement would hold. Known before anything is drawn."""
+    total = 0
+    for page in analysis.pages:
+        picture = _plan(page.page_class, page.page, mode, strategy).picture
+        if picture == "page":
+            total += 1
+        elif picture == "figures":
+            total += page.features.figures
+    return total
 
 
 # --- the whole document -------------------------------------------------------------------
+
+
+def _annotated_page(reader: PdfReader) -> tuple[int, str] | None:
+    """The first page with an annotation that can show text, and the annotation's kind."""
+    for number, page in enumerate(reader.pages, start=1):
+        annotations = page.get("/Annots")
+        if annotations is None:
+            continue
+        # get_object() follows a reference to the object it points at. A damaged list raises,
+        # and then the original PDF is kept.
+        for item in annotations.get_object() or []:
+            annotation = item.get_object()
+            if annotation is None:
+                continue
+            kind = str(annotation.get("/Subtype"))
+            if kind not in _HARMLESS_ANNOTATIONS:
+                return number, kind
+    return None
 
 
 def analyze_pdf(
@@ -360,6 +447,15 @@ def analyze_pdf(
         return PdfAnalysis(page_count=count, skip_reason="too many pages")
     if count == 0:
         return PdfAnalysis(page_count=0, skip_reason="PDF has no pages")
+    found = _annotated_page(reader)
+    if found:
+        return PdfAnalysis(
+            page_count=count,
+            skip_reason=(
+                f"page {found[0]} has a {found[1][:40]} annotation (such as a form field or "
+                "note) whose text cannot be extracted"
+            ),
+        )
 
     read = []
     with pdfplumber.open(io.BytesIO(data)) as document:  # `with` closes it, even on errors
@@ -394,3 +490,118 @@ def analyze_pdf(
             )
         )
     return analysis
+
+
+# --- building the output (7.2.6 - 7.2.8) --------------------------------------------------
+
+
+@dataclass
+class PdfPicture:
+    page: int
+    filename: str  # "page-003.jpg" or "page-002-fig-1.jpg"
+    image: ImageResult
+
+
+@dataclass
+class PdfOutput:
+    parts: list[Part]  # what would take the PDF's place, in order
+    pictures: list[PdfPicture]
+    pages_kept: int
+    bytes_after: int  # text and image bytes, before base64
+    estimate_before: int
+    estimate_after: int
+
+    @property
+    def has_gain(self) -> bool:
+        return self.estimate_after < self.estimate_before
+
+
+def _draw(page: Page, resolution: float) -> Image.Image:
+    with _RENDER_LOCK:  # one drawing at a time, across all requests
+        return page.to_image(resolution=resolution).original
+
+
+def _page_pictures(
+    page: Page, plan: _Plan, rules: PdfRules, params: ImageConfig, tier: Tier
+) -> list[ImageResult]:
+    if plan.picture == "page":
+        # The resolution (dots per inch) that makes the longest side come out at 1568 px.
+        resolution = _PAGE_PICTURE_EDGE / (max(page.width, page.height) / 72)
+        page_params = ImageConfig(
+            max_long_edge=_PAGE_PICTURE_EDGE,
+            max_tokens=_PAGE_PICTURE_TOKENS,
+            jpeg_quality=params.jpeg_quality,
+            crop_borders=False,
+        )
+        return [optimize_image(_draw(page, resolution), None, page_params, tier)]
+    if plan.picture == "figures":
+        resolution = min(
+            rules.figure_render_dpi, _MAX_RENDER_EDGE * 72 / max(page.width, page.height)
+        )
+        return [
+            optimize_image(_draw(page.crop(box), resolution), None, params, tier)
+            for box in _figure_boxes(page, rules)
+        ]
+    return []
+
+
+def _page_text(number: int, page: PageDecision, plan: _Plan) -> str:
+    if plan.picture == "page" and not plan.markdown:
+        return f"--- Page {number} (image) ---"
+    body = [plan.placeholder or ""]
+    if plan.markdown:
+        body = [page.markdown]
+        if plan.mark_omitted_figures:
+            body += ["[Figure omitted]"] * page.features.figures
+    return "\n".join([f"--- Page {number} ---", *[line for line in body if line]])
+
+
+def build_output(
+    data: bytes,
+    analysis: PdfAnalysis,
+    rules: PdfRules,
+    mode: PdfMode,
+    strategy: ComplexStrategy,
+    image_params: ImageConfig,
+    tier: Tier,
+    title: str,
+    context: str | None,
+) -> PdfOutput:
+    """Draw the pictures and put the parts in page order. Raises if any page cannot be drawn:
+    a document with a page missing must never be sent."""
+    opening = f'<document title="{title}" pages="{analysis.page_count}" mode="{mode}">'
+    parts: list[Part] = [TextPart(f"{opening}\n{context}" if context else opening)]
+    pictures: list[PdfPicture] = []
+    pages_kept = 0
+    with pdfplumber.open(io.BytesIO(data)) as document:
+        for decision, page in zip(analysis.pages, document.pages, strict=True):
+            plan = _plan(decision.page_class, decision.page, mode, strategy)
+            if plan.dropped:
+                continue
+            pages_kept += 1
+            parts.append(TextPart(_page_text(decision.page, decision, plan)))
+            made = _page_pictures(page, plan, rules, image_params, tier)
+            for index, image in enumerate(made, start=1):
+                extension = "png" if image.media_type == "image/png" else "jpg"
+                figure = f"-fig-{index}" if plan.picture == "figures" else ""
+                filename = f"page-{decision.page:03}{figure}.{extension}"
+                pictures.append(PdfPicture(decision.page, filename, image))
+                parts.append(ImagePart(image.data, image.media_type))
+            page.close()
+    parts.append(TextPart("</document>"))
+
+    text = [part.text for part in parts if isinstance(part, TextPart)]
+    # Before: roughly what the API charges for the PDF, text plus one picture for every page.
+    before = sum(
+        p.features.alnum / _CHARS_PER_TOKEN + _API_PAGE_IMAGE_TOKENS for p in analysis.pages
+    )
+    after = sum(map(len, text)) / _CHARS_PER_TOKEN + sum(p.image.est_tokens for p in pictures)
+    return PdfOutput(
+        parts=parts,
+        pictures=pictures,
+        pages_kept=pages_kept,
+        bytes_after=sum(len(t.encode("utf-8", errors="replace")) for t in text)
+        + sum(p.image.bytes_len for p in pictures),
+        estimate_before=round(before),
+        estimate_after=round(after),
+    )

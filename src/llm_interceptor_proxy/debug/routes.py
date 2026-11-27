@@ -164,6 +164,19 @@ def _page_text(storage: Storage, request_id: str, names: object) -> str | None:
     return None
 
 
+def _page_images(storage: Storage, request_id: str, names: object) -> list[str]:
+    """The page picture or figure crops saved for one page, if they are safe to show."""
+    return [
+        name
+        for name in (names if isinstance(names, list) else [])
+        if isinstance(name, str)
+        and name.startswith("optimized/")
+        and name.endswith((".jpg", ".png"))
+        # The name comes from the log, so it goes through the same guard as a URL.
+        and _artifact_path(storage, request_id, name) is not None
+    ]
+
+
 def _pdf_rows(storage: Storage, record: RequestRecord) -> list[dict]:
     """One entry per PDF, each with one row per analyzed page."""
     documents = []
@@ -187,13 +200,16 @@ def _pdf_rows(storage: Storage, record: RequestRecord) -> list[dict]:
                     "features": features if isinstance(features, dict) else {},
                     "removed": removed if isinstance(removed, list) else [],
                     "markdown": _page_text(storage, record.request_id, entry.get("artifacts")),
+                    "images": _page_images(storage, record.request_id, entry.get("artifacts")),
                 }
             )
         ignored = decision.details.get("ignored_forced_pages")
+        estimate = decision.details.get("estimate")
         documents.append(
             {
                 "decision": decision,
                 "mode": decision.details.get("mode"),
+                "estimate": estimate if isinstance(estimate, dict) else None,
                 "pages": pages,
                 "ignored": ", ".join(map(str, ignored)) if isinstance(ignored, list) else "",
             }
