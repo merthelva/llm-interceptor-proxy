@@ -8,5 +8,6 @@ __pycache__/
 /logs/
 /debug/
 /reports/
+/screenshots/
 fixtures/generated/
 .DS_Store
