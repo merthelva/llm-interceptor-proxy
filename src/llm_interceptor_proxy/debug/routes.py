@@ -115,6 +115,11 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
         ("actual_input_tokens", record.actual_input_tokens),
         ("upstream_status", record.upstream_status),
     ]
+    if record.policy.get("count_simple"):
+        rows += [
+            ("tokens_simple (whole page as simple Markdown)", _count(record.tokens_simple)),
+            ("tokens_simple_note", record.tokens_simple_note),
+        ]
     return rows
 
 

@@ -47,6 +47,8 @@ class WebPage:
     # Set together when there is text to add:
     sent_text: str | None = None
     before_text: str | None = None
+    # The same page as plain whole-page Markdown. Only ever counted, never sent as a message.
+    simple_text: str | None = None
     # Set instead for a PDF, which the PDF optimizer handles:
     pdf: bytes | None = None
     markdown: str = ""
@@ -182,14 +184,13 @@ async def _html_page(page: WebPage, fetched: Fetched, settings: _Settings) -> No
         return
     raw, _ = decode(fetched.body, fetched.charset)
     _text_page(page, extracted.title, extracted.markdown, raw, settings)
+    simple = extracted.simple_markdown
+    # Same wrapper as "Before", so only the page content differs between the two counts.
+    page.simple_text = None if simple is None else wrap_before(page.url, simple)
     page.action, page.reason = "optimized", f"text extracted with {extracted.extractor}"
     page.details.update(
         extractor=extracted.extractor,
-        naive_markdown_est_tokens=(
-            None
-            if extracted.naive_chars is None
-            else round(extracted.naive_chars / CHARS_PER_TOKEN)
-        ),
+        naive_markdown_est_tokens=None if simple is None else round(len(simple) / CHARS_PER_TOKEN),
     )
     skipped = []
     for url in extracted.image_urls:
@@ -217,6 +218,7 @@ async def _prepare(url: str, settings: _Settings) -> WebPage:
             text, _ = decode(fetched.body, fetched.charset)
             if text.strip():
                 _text_page(page, url, text.strip(), text, settings)
+                page.simple_text = page.before_text  # plain text is already its simple version
                 cut = page.details["truncated_chars"]
                 page.action = "optimized" if cut else "passthrough"
                 page.reason = "text shortened" if cut else "text used as it is"
@@ -238,7 +240,7 @@ async def _prepare(url: str, settings: _Settings) -> WebPage:
         page.reason = f"{type(error).__name__}: {error}"
     page.reason = page.reason[:_MAX_REASON_LENGTH]
     if page.action == "error":
-        page.sent_text = page.before_text = page.pdf = None
+        page.sent_text = page.before_text = page.simple_text = page.pdf = None
         page.images = []
     return page
 

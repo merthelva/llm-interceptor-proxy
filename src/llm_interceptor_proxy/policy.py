@@ -117,6 +117,7 @@ class EffectivePolicy(_Frozen):
     pdf_rules: PdfRules
     web_enabled: bool
     count_only: bool
+    count_simple: bool  # also count web pages as simple whole-page Markdown
     tag: str | None
 
 
@@ -188,6 +189,10 @@ def build_policy(headers: Mapping[str, str], config: AppConfig) -> EffectivePoli
     strategy = _choice(found, "X-PDF-Complex-Strategy", get_args(ComplexStrategy))
     web_enabled = _flag(found, "X-Optimize-Web")
     count_only = _flag(found, "X-Proxy-Count-Only")
+    count_simple = _flag(found, "X-Proxy-Count-Simple")
+    # A third count only makes sense for measuring, so a request that is forwarded never has it.
+    if count_simple and not count_only:
+        raise HeaderError("X-Proxy-Count-Simple", "needs X-Proxy-Count-Only: true")
 
     pdf_rules = config.pdf
     raw_pages = found.get("x-pdf-force-image-pages")
@@ -218,6 +223,7 @@ def build_policy(headers: Mapping[str, str], config: AppConfig) -> EffectivePoli
             "pdf_rules": pdf_rules,
             "web_enabled": web_enabled,
             "count_only": count_only,
+            "count_simple": count_simple,
             "tag": tag,
         }
     )

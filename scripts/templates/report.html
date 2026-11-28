@@ -1,0 +1,208 @@
+{# No JavaScript. Every value is escaped by Jinja (autoescape) and nothing is marked safe. #}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token benchmark {{ report.started_at }}</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #ffffff; --text: #0b0b0b; --muted: #52514e; --line: #d9d8d3;
+    --before: #8a8984; --after: #2a78d6; --warn: #fff3cd; --bad: #a4262c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #1a1a19; --text: #ffffff; --muted: #c3c2b7; --line: #44433f;
+      --before: #85847f; --after: #3987e5; --warn: #4a3c0d; --bad: #ff8f8f;
+    }
+  }
+  body { background: var(--page); color: var(--text); font: 15px/1.45 system-ui, sans-serif;
+         max-width: 1200px; margin: 0 auto; padding: 16px; }
+  h2 { margin-top: 32px; }
+  .muted { color: var(--muted); }
+  .warn { background: var(--warn); padding: 8px 12px; border-radius: 4px; }
+  .bad { color: var(--bad); font-weight: 600; }
+  .cards { display: flex; flex-wrap: wrap; gap: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; flex: 1 1 260px; }
+  .card h3 { margin: 0 0 8px; }
+  .big { font-size: 26px; font-weight: 600; }
+  .chart { border-top: 1px solid var(--line); padding: 8px 0; }
+  .bar { display: grid; grid-template-columns: 150px 1fr 90px; gap: 8px; align-items: center;
+         margin: 2px 0; }
+  .bar svg { display: block; width: 100%; height: 12px; }
+  .bar .value { text-align: right; font-variant-numeric: tabular-nums; }
+  .fill-before { fill: var(--before); }
+  .fill-after { fill: var(--after); }
+  .key { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 4px 0 12px; }
+  .key-before { background: var(--before); }
+  .key-after { background: var(--after); }
+  .scroll { overflow-x: auto; }
+  /* "separate" with no spacing, so that the pinned column keeps its borders while scrolling. */
+  table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px;
+          border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
+  th, td { border: solid var(--line); border-width: 0 1px 1px 0; padding: 4px 6px;
+           text-align: left; vertical-align: top; }
+  /* The case name stays in view when a narrow window has to scroll sideways. */
+  th:first-child, td:first-child { position: sticky; left: 0; background: var(--page); }
+  /* Only free text may break inside a word: it can hold very long addresses. The widest the
+     two of these may insist on has to leave room for all the other columns. */
+  td.long { overflow-wrap: anywhere; min-width: 160px; }
+  td.n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td.id { white-space: nowrap; }
+  a { color: var(--after); }
+</style>
+</head>
+<body>
+<h1>Token benchmark</h1>
+<p class="muted">Started {{ report.started_at }} · mode {{ report.mode }} · model {{ report.model }}
+· {{ report.results | length }} rows · {{ failed }} failed</p>
+
+{% if report.stopped_early %}
+<p class="warn"><strong>The run stopped early, so rows are missing:</strong> {{ report.stopped_early }}</p>
+{% endif %}
+{% if failed %}
+<p class="warn"><strong>{{ failed }} row(s) failed.</strong> They are left out of every total and chart bar. See the table.</p>
+{% endif %}
+
+<div class="warn">
+  <strong>What these numbers do not show</strong>
+  <ul>
+    <li>No question was answered. A saving says nothing about whether the answer can still be found.</li>
+    <li>Content that is cut or dropped also counts as "saved".</li>
+    <li>These are free token counts for one model, not billed usage.</li>
+    <li>Generated test files and a few public pages do not show what real documents will save.</li>
+  </ul>
+</div>
+
+<h2>Totals</h2>
+<p class="muted">Each level is added up on its own, and files are never added to web pages. A file
+used by several cases counts once, using its first usable case. Percentages are of the totals, so
+large inputs weigh more.</p>
+{% for group in groups %}
+<h3>{{ group.title }}</h3>
+{% if group.web %}
+<p class="warn"><strong>Before is the page's raw HTML.</strong> This overstates the gain compared
+with sending the page as simple Markdown. The second figure on each card makes that comparison.</p>
+{% endif %}
+<div class="cards">
+  {% for card in group.cards %}
+  <div class="card">
+    <h3>{{ card.level }}</h3>
+    {% if card.total %}
+    {% if group.web %}<div class="muted">against raw HTML</div>{% endif %}
+    <div class="big">{{ card.total.pct | percent }}</div>
+    <div>before {{ card.total.before | number }} → after {{ card.total.after | number }}</div>
+    <div>saved tokens: {{ card.total.saved | number }}</div>
+    {% elif group.web and card.level == "off" %}
+    <div class="big">not applicable</div>
+    <div class="muted">no page is fetched at level off</div>
+    {% else %}
+    <div class="big">no usable rows</div>
+    {% endif %}
+    <div class="muted">counted {{ card.rows }} · left out (failed or estimated) {{ card.left_out }}
+      {% if card.repeats %} · repeated file not counted again {{ card.repeats }}{% endif %}
+      {% if card.not_applicable %} · not applicable {{ card.not_applicable }}{% endif %}
+    </div>
+    {% if card.simple %}
+    <hr>
+    <div class="muted">against simple Markdown (MarkItDown, whole page, links kept)</div>
+    {% if card.simple.total %}
+    <div class="big">{{ card.simple.total.pct | percent }}</div>
+    <div>simple {{ card.simple.total.before | number }} → sent {{ card.simple.total.after | number }}</div>
+    <div class="muted">counted {{ card.simple.rows }} · without this count {{ card.simple.without }}</div>
+    <div class="muted">the proxy cut {{ card.simple.truncated_chars | number }} characters from
+      {{ card.simple.cut_rows }} row(s) · web pictures included in "sent": {{ card.simple.images }}</div>
+    {% else %}
+    <div class="big">no comparison</div>
+    <div class="muted">no usable row has this count</div>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endfor %}
+
+<h2>Before and after, by case</h2>
+<p><span class="key key-before"></span>before <span class="key key-after"></span>after (sent)</p>
+<p class="muted">Each case has its own scale. Compare bar lengths within a case, not between cases.</p>
+{% for chart in charts %}
+<div class="chart">
+  <strong>{{ chart.case }}</strong>
+  {% if chart.web %}<span class="muted">— before is raw HTML, which overstates the gain</span>{% endif %}
+  {% for entry in chart.levels %}
+  {% if entry.bars %}
+  {% for bar in entry.bars %}
+  <div class="bar">
+    <span class="muted">{{ entry.level }} {{ bar.label }}</span>
+    <svg role="img" aria-label="{{ entry.level }} {{ bar.label }}: {{ bar.tokens | number }} tokens">
+      <title>{{ entry.level }} {{ bar.label }}: {{ bar.tokens | number }} tokens</title>
+      <rect class="fill-{{ bar.label }}" x="0" y="0" width="{{ bar.width }}%" height="12" rx="2"></rect>
+    </svg>
+    <span class="value">{{ bar.tokens | number }}</span>
+  </div>
+  {% endfor %}
+  {% else %}
+  <div class="bad">{{ entry.level }}: no bar, this row failed</div>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endfor %}
+
+{% if web_rows %}
+<h2>Web pages against simple Markdown</h2>
+<p class="muted">All three versions of a row come from one download. "Simple" is MarkItDown's
+whole-page conversion with links kept and nothing cut. Another converter, or one that drops links,
+could give a different number. "Sent" includes the user's question and any web pictures. Where the
+proxy cut text, part of the difference is missing content, not tidier content.</p>
+<div class="scroll">
+<table>
+  <tr><th>case</th><th>level</th><th>simple Markdown</th><th>sent</th><th>difference</th>
+      <th>characters cut</th><th>web pictures sent</th><th>why there is no comparison</th></tr>
+  {% for item in web_rows %}
+  <tr>
+    <td>{{ item.row.case }}</td>
+    <td>{{ item.row.level }}</td>
+    <td class="n">{{ item.row.tokens_simple | number }}</td>
+    <td class="n">{{ item.row.tokens_after | number }}</td>
+    <td class="n">{{ item.simple.pct | percent if item.simple else "—" }}</td>
+    <td class="n">{{ item.row.truncated_chars | number }}</td>
+    <td class="n">{{ item.row.web_images_sent | number }}</td>
+    <td class="long">{% if not item.simple %}{{ "this row failed" if item.row.status == "failed" else (item.row.tokens_simple_note or "no count") }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% endif %}
+
+<h2>Every case and level</h2>
+<p class="muted">Request links open the debug viewer. They work while the proxy is running
+(<code>make dev</code>) and that request's debug files still exist.</p>
+<div class="scroll">
+<table>
+  <tr><th>case</th><th>level</th><th>status</th><th>before</th><th>after</th><th>saved</th>
+      <th>what the proxy did</th><th>problems and notes</th><th>optimize ms</th><th>request</th></tr>
+  {% for item in rows %}
+  {% set row = item.row %}
+  <tr>
+    <td>{{ row.case }}{% if row.kind == "web" %}<br><span class="muted">before = raw HTML</span>{% endif %}</td>
+    <td>{{ row.level }}</td>
+    <td{% if row.status == "failed" %} class="bad"{% endif %}>{{ row.status | replace("_", " ") }}</td>
+    <td class="n">{% if row.tokens_before_estimated %}unknown<br>(only an estimate){% else %}{{ row.tokens_before | number }}{% endif %}</td>
+    <td class="n">{{ row.tokens_after | number }}</td>
+    <td class="n">{% if item.saving %}{{ item.saving.pct | percent }}<br>{{ item.saving.saved | number }}{% else %}—{% endif %}</td>
+    <td class="long">{% for action in row.actions %}{{ action }}<br>{% endfor %}</td>
+    <td class="long">
+      {% for problem in row.problems %}<span class="bad">{{ problem }}</span><br>{% endfor %}
+      {% for note in row.notes %}{{ note }}<br>{% endfor %}
+    </td>
+    <td class="n">{{ row.optimize_ms if row.optimize_ms is not none else "—" }}</td>
+    <td class="id">{% if item.link %}<a href="{{ item.link }}">{{ row.request_id }}</a>{% else %}{{ row.request_id or "—" }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+</body>
+</html>

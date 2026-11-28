@@ -39,7 +39,8 @@ class ExtractedPage:
     markdown: str  # pictures are replaced by "[Image: alt]"
     extractor: str  # "trafilatura" or "markitdown"
     title: str
-    naive_chars: int | None  # length of a simple whole-page conversion, for the report
+    # A plain whole-page conversion (links kept, nothing cut), to compare the result against.
+    simple_markdown: str | None
     image_urls: list[str]  # worth trying, best first
 
 
@@ -135,6 +136,6 @@ def extract_page(body: bytes, charset: str | None, url: str, want_images: bool) 
         markdown=markdown.strip(),
         extractor=extractor,
         title=_title(html, soup, url),
-        naive_chars=None if whole is None else len(whole),
+        simple_markdown=whole,
         image_urls=images,
     )

@@ -48,3 +48,8 @@ class RequestRecord(BaseModel):
     timings_ms: dict
     decisions: list[AttachmentDecision]
     errors: list[str]
+    # Only filled when X-Proxy-Count-Simple asks for it. Defaults, so older log lines still read.
+    # The note says why there is no number. It is kept apart from `errors`, because a missing
+    # extra count does not make the Before and After counts any less usable.
+    tokens_simple: int | None = None
+    tokens_simple_note: str | None = None

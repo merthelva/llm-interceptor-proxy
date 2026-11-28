@@ -184,7 +184,7 @@ def test_trafilatura_keeps_the_article_and_drops_the_rest() -> None:
     assert "Guido van Rossum" in page.markdown
     assert "trackingCode" not in page.markdown and "color:red" not in page.markdown
     assert "Copyright footer text" not in page.markdown
-    assert page.naive_chars and page.naive_chars > len(page.markdown)
+    assert page.simple_markdown and len(page.simple_markdown) > len(page.markdown)
 
 
 @pytest.mark.parametrize("result", [None, "too short"])
@@ -195,7 +195,7 @@ def test_markitdown_is_used_when_trafilatura_finds_little(
     page = extract_page(article(), None, URL, False)
     assert page.extractor == "markitdown"
     assert "Copyright footer text" in page.markdown  # the simple converter keeps everything
-    assert page.naive_chars is not None
+    assert page.simple_markdown is not None
 
 
 def test_the_servers_character_set_is_used_and_an_unknown_one_is_ignored() -> None:

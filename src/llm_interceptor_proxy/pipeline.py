@@ -345,6 +345,24 @@ async def _optimize(
     return outputs
 
 
+@dataclass
+class _SimpleVersion:
+    """A third copy of the request, holding each web page as plain whole-page Markdown.
+
+    It is only ever counted. If any linked page is missing from it, it is not counted at all:
+    a number for part of the pages would make the comparison look better or worse than it is.
+    """
+
+    body: dict
+    pages: int = 0
+    problems: list[str] = field(default_factory=list)
+
+    def unusable_because(self) -> str | None:
+        if self.problems:
+            return "; ".join(self.problems)[:_MAX_REASON_LENGTH]
+        return None if self.pages else "no web page was added to this request"
+
+
 def _web_decision(
     web_id: str, page: WebPage, after: Metrics, artifacts: list[str]
 ) -> AttachmentDecision:
@@ -373,6 +391,7 @@ def _add_text_page(
     outputs: Outputs,
     baseline: dict,
     working: dict,
+    simple: _SimpleVersion | None,
 ) -> AttachmentDecision:
     assert page.sent_text is not None and page.before_text is not None
     images = page.images
@@ -416,6 +435,12 @@ def _add_text_page(
     # Both or neither: a page only in "Before" would look like a saving.
     adapter.append_to_last_user_message(baseline, [TextPart(page.before_text)])
     adapter.append_to_last_user_message(working, parts)
+    if simple is not None:
+        if page.simple_text is None:
+            simple.problems.append(f"{web_id}: the whole page could not be converted")
+        else:
+            adapter.append_to_last_user_message(simple.body, [TextPart(page.simple_text)])
+            simple.pages += 1
     return _web_decision(web_id, page, after, artifacts)
 
 
@@ -463,6 +488,7 @@ async def _add_web(
     working: dict,
     outputs: Outputs,
     runner: JobRunner,
+    simple: _SimpleVersion | None,
 ) -> None:
     """Fetch the links in the last user message and add each page to Before and After."""
     if not policy.web_enabled or policy.web is None or policy.image is None:
@@ -473,12 +499,16 @@ async def _add_web(
         pages = await prepare_pages(urls, policy.web, config.web, policy.image, tier, runner)
     except Exception as error:  # a request never fails because of an optimizer
         record.errors.append(f"web: {_error_reason(error)}")
+        if simple is not None:
+            simple.problems.append("the web step failed")
         return
     save_files = config.general.debug_artifacts
     for number, page in enumerate(pages, start=1):
         web_id = f"web{number}"
         try:
             if page.pdf is not None:
+                if simple is not None:
+                    simple.problems.append(f"{web_id}: a linked PDF has no simple Markdown version")
                 record.decisions.extend(
                     await _add_pdf_page(
                         policy,
@@ -495,12 +525,18 @@ async def _add_web(
                 )
             elif page.sent_text is not None:
                 record.decisions.append(
-                    _add_text_page(adapter, web_id, page, save_files, outputs, baseline, working)
+                    _add_text_page(
+                        adapter, web_id, page, save_files, outputs, baseline, working, simple
+                    )
                 )
             else:
+                if simple is not None:
+                    simple.problems.append(f"{web_id}: the page added nothing")
                 record.decisions.append(_web_decision(web_id, page, Metrics(), []))
         except Exception as error:
             record.errors.append(f"{web_id}: {_error_reason(error)}")
+            if simple is not None:
+                simple.problems.append(f"{web_id}: adding the page failed")
 
 
 async def _count(
@@ -533,6 +569,23 @@ async def _count(
         record.saved_pct = (
             round(record.saved_tokens / before.tokens * 100, 1) if before.tokens else 0.0
         )
+
+
+async def _count_simple(
+    record: RequestRecord,
+    adapter: AnthropicAdapter,
+    simple: _SimpleVersion,
+    headers: dict,
+) -> None:
+    """The extra count. It gives a real number or a reason, never an estimate."""
+    problem = simple.unusable_because()
+    if problem:
+        record.tokens_simple_note = problem
+        return
+    result = await adapter.count_tokens(simple.body, headers)
+    record.tokens_simple = result.tokens
+    if result.tokens is None:
+        record.tokens_simple_note = f"count failed: {result.error}"
 
 
 def _proxy_headers(record: RequestRecord) -> dict[str, str]:
@@ -583,6 +636,8 @@ async def handle_messages(
     original = copy.deepcopy(body)  # exactly what the client sent
     baseline = copy.deepcopy(body)  # what "Before" is measured on
     working = body  # what optimizers will change, and what gets forwarded
+    # Copied now, before any optimizer changes `working`. Count-only requests alone can ask.
+    simple = _SimpleVersion(copy.deepcopy(body)) if policy.count_simple else None
 
     record = RequestRecord(
         request_id=new_request_id(),
@@ -608,31 +663,35 @@ async def handle_messages(
     outputs = await _optimize(record, policy, adapter, config, working, runner)
     # After the client's own attachments, so that downloaded content can never change what
     # happens to them (it counts against the request's image limits, for example).
-    await _add_web(record, policy, adapter, config, baseline, working, outputs, runner)
+    await _add_web(record, policy, adapter, config, baseline, working, outputs, runner, simple)
     record.timings_ms["optimize_ms"] = _elapsed_ms(started)
 
     if config.general.count_tokens:
         started = time.perf_counter()
         await _count(record, policy, adapter, baseline, working, headers)
+        if simple is not None:
+            await _count_simple(record, adapter, simple, headers)
         record.timings_ms["count_ms"] = _elapsed_ms(started)
+    elif simple is not None:
+        record.tokens_simple_note = "token counting is switched off"
 
     # The money guard: count-only returns here, before any code that can call /v1/messages.
     if policy.count_only:
         _save(record, storage, config, original, working, outputs)
-        url = f"{_DEBUG_BASE_URL}/{record.request_id}"
-        return JSONResponse(
-            {
-                "proxy_count_only": True,
-                "request_id": record.request_id,
-                "tokens_before": record.tokens_before,
-                "tokens_after": record.tokens_after,
-                "tokens_before_estimated": record.tokens_before_estimated,
-                "saved_tokens": record.saved_tokens,
-                "saved_pct": record.saved_pct,
-                "debug_url": url,
-            },
-            headers=_proxy_headers(record),
-        )
+        reply = {
+            "proxy_count_only": True,
+            "request_id": record.request_id,
+            "tokens_before": record.tokens_before,
+            "tokens_after": record.tokens_after,
+            "tokens_before_estimated": record.tokens_before_estimated,
+            "saved_tokens": record.saved_tokens,
+            "saved_pct": record.saved_pct,
+            "debug_url": f"{_DEBUG_BASE_URL}/{record.request_id}",
+        }
+        if simple is not None:  # without the header the reply is as it always was
+            reply["tokens_simple"] = record.tokens_simple
+            reply["tokens_simple_note"] = record.tokens_simple_note
+        return JSONResponse(reply, headers=_proxy_headers(record))
 
     started = time.perf_counter()
     response = await adapter.forward(working, headers, stream=record.stream)
