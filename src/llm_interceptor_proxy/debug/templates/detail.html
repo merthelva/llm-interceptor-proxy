@@ -143,9 +143,48 @@
 {% else %}
 <p>none</p>
 {% endfor %}
-{# Filled in by Step 9. #}
 <h2>Web</h2>
+{# A fetched address is shown as text, never as a link or a remote picture. #}
+{% for row in web %}
+<h3>{{ row.decision.id }}: {{ row.decision.action }}</h3>
+<p>{{ row.decision.reason }}</p>
+<table>
+  <tr><th>URL</th><td>{{ row.details.get("url") }}</td></tr>
+  {% for key, label in [("final_url", "final URL"), ("content_type", "content type"), ("title", "title"), ("extractor", "extractor"), ("truncated_chars", "characters cut off"), ("images_left_out", "images left out")] %}
+  {% if row.details.get(key) is not none %}
+  <tr><th>{{ label }}</th><td>{{ row.details.get(key) }}</td></tr>
+  {% endif %}
+  {% endfor %}
+</table>
+{% if row.decision.before.est_tokens is not none %}
+<p>rough local token estimates (characters ÷ 4, not real counts):</p>
+<table>
+  <tr><th>raw page (what "Before" counts)</th><td>{{ row.decision.before.est_tokens }}</td></tr>
+  <tr><th>simple whole-page Markdown</th><td>{{ row.naive if row.naive is not none else "—" }}</td></tr>
+  <tr><th>sent (text, plus images)</th><td>{{ row.decision.after.est_tokens }}</td></tr>
+</table>
+{% endif %}
+{% for name in row.images %}
+<a href="/_debug/files/{{ record.request_id }}/{{ name | urlencode }}">
+  <img src="/_debug/files/{{ record.request_id }}/{{ name | urlencode }}" width="220" alt="{{ row.decision.id }} image {{ loop.index }}">
+</a>
+{% endfor %}
+{% if row.skipped %}
+<details>
+  <summary>images not used ({{ row.skipped | length }})</summary>
+  <pre>{% for item in row.skipped %}{{ item.get("reason") }}: {{ item.get("url") }}
+{% endfor %}</pre>
+</details>
+{% endif %}
+{% if row.markdown is not none %}
+<details>
+  <summary>extracted Markdown</summary>
+  <pre>{{ row.markdown }}</pre>
+</details>
+{% endif %}
+{% else %}
 <p>none</p>
+{% endfor %}
 
 <h2>Files</h2>
 <ul>

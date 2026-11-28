@@ -15,10 +15,17 @@ from datetime import datetime
 from PIL import UnidentifiedImageError
 from starlette.responses import JSONResponse, Response
 
+from llm_interceptor_proxy.job_process import Budget, JobError, JobRunner
 from llm_interceptor_proxy.models import AttachmentDecision, Metrics, RequestRecord
 from llm_interceptor_proxy.optimizers.image import ImageResult, optimize_image
 from llm_interceptor_proxy.optimizers.pdf import analyze_pdf, build_output, count_new_images
-from llm_interceptor_proxy.pdf_process import PdfJobError, PdfRunner, TimeBudget
+from llm_interceptor_proxy.optimizers.web import (
+    CHARS_PER_TOKEN,
+    WebPage,
+    find_urls,
+    prepare_pages,
+    wrapper_attribute,
+)
 from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy, ImageConfig
 from llm_interceptor_proxy.providers.anthropic import (
     AnthropicAdapter,
@@ -26,7 +33,13 @@ from llm_interceptor_proxy.providers.anthropic import (
     UpstreamUnreachable,
     read_input_tokens,
 )
-from llm_interceptor_proxy.providers.base import AttachmentRef, ImagePart, attachment_id
+from llm_interceptor_proxy.providers.base import (
+    AttachmentRef,
+    ImagePart,
+    Part,
+    TextPart,
+    attachment_id,
+)
 from llm_interceptor_proxy.storage import (
     Storage,
     new_request_id,
@@ -34,10 +47,16 @@ from llm_interceptor_proxy.storage import (
     original_artifact,
     page_artifact,
     pdf_image_artifact,
+    web_image_artifact,
+    web_markdown_artifact,
+    web_source_artifact,
 )
 from llm_interceptor_proxy.tokens import Tier, model_tier
 
 _MAX_REASON_LENGTH = 300
+# Reasons from the PDF optimizer for a PDF that the API would not accept either.
+_UNUSABLE_PDF_REASONS = ("encrypted PDF", "too many pages", "PDF has no pages")
+_PDF_TIMED_OUT = "PDF processing timed out"
 
 
 @dataclass
@@ -152,11 +171,12 @@ async def _optimize_pdf(
     outputs: Outputs,
     body: dict,
     ref: AttachmentRef,
-    runner: PdfRunner,
+    runner: JobRunner,
+    name: str | None = None,
 ) -> AttachmentDecision:
     """Replace one PDF with text and pictures. Whatever goes wrong, the PDF stays as sent."""
     assert policy.pdf is not None and policy.image is not None  # only level "off" has none
-    name = attachment_id(ref.path)
+    name = name or attachment_id(ref.path)  # a downloaded PDF is named after its link
     source = ref.block["source"]
     original = original_artifact(name, source.get("media_type"))
     size: int | None = None
@@ -193,7 +213,7 @@ async def _optimize_pdf(
         size = len(data)
         # In a separate process, which is stopped if this PDF takes too long. Reading and
         # building share one time limit.
-        budget = TimeBudget(policy.pdf_rules.time_limit_s)
+        budget = Budget(policy.pdf_rules.time_limit_s)
         analysis = await runner.run(
             budget,
             analyze_pdf,
@@ -275,7 +295,7 @@ async def _optimize_pdf(
             estimate=built.estimate_before,
             after=after,
         )
-    except PdfJobError as error:  # its message already says what happened
+    except JobError as error:  # its message already says what happened
         return decision("error", str(error))
     except Exception as error:  # a request never fails because of an optimizer
         return decision("error", _error_reason(error))
@@ -287,7 +307,7 @@ async def _optimize(
     adapter: AnthropicAdapter,
     config: AppConfig,
     working: dict,
-    runner: PdfRunner,
+    runner: JobRunner,
 ) -> Outputs:
     """Change `working` in place and record a decision for each attachment looked at."""
     outputs = Outputs()
@@ -323,6 +343,164 @@ async def _optimize(
             )
     record.decisions.extend(done[ref.path] for ref in refs)  # in the order they were sent
     return outputs
+
+
+def _web_decision(
+    web_id: str, page: WebPage, after: Metrics, artifacts: list[str]
+) -> AttachmentDecision:
+    before = Metrics(bytes=page.body_bytes)
+    if page.before_text is not None:
+        before.est_tokens = round(len(page.before_text) / CHARS_PER_TOKEN)
+    return AttachmentDecision.model_validate(
+        {
+            "id": web_id,
+            "kind": "web",
+            "action": page.action,
+            "reason": page.reason,
+            "before": before,
+            "after": after,
+            "details": {"url": page.url, **page.details},
+            "artifacts": artifacts,
+        }
+    )
+
+
+def _add_text_page(
+    adapter: AnthropicAdapter,
+    web_id: str,
+    page: WebPage,
+    save_files: bool,
+    outputs: Outputs,
+    baseline: dict,
+    working: dict,
+) -> AttachmentDecision:
+    assert page.sent_text is not None and page.before_text is not None
+    images = page.images
+    # Checked against everything already in the request. The text still goes without them.
+    limit = adapter.image_limit_reason(working, len(images))
+    if limit:
+        images = []
+        page.details["images_left_out"] = limit
+    parts: list[Part] = [TextPart(page.sent_text)]
+    parts += [ImagePart(image.result.data, image.result.media_type) for image in images]
+
+    artifacts: list[str] = []
+    if save_files:
+        source, markdown = web_source_artifact(web_id), web_markdown_artifact(web_id)
+        outputs.texts[source] = page.before_text
+        outputs.texts[markdown] = page.markdown
+        artifacts = [source, markdown]
+    listed = []
+    for number, image in enumerate(images, start=1):
+        result = image.result
+        entry = {
+            "url": image.url,
+            "width": result.width,
+            "height": result.height,
+            "est_tokens": result.est_tokens,
+        }
+        if save_files:
+            path = web_image_artifact(web_id, number, result.media_type)
+            outputs.images[path] = result.data
+            artifacts.append(path)
+            entry["file"] = path
+        listed.append(entry)
+    page.details["images"] = listed
+
+    after = Metrics(
+        bytes=len(page.sent_text.encode("utf-8", errors="replace"))
+        + sum(image.result.bytes_len for image in images),
+        est_tokens=round(len(page.sent_text) / CHARS_PER_TOKEN)
+        + sum(image.result.est_tokens for image in images),
+    )
+    # Both or neither: a page only in "Before" would look like a saving.
+    adapter.append_to_last_user_message(baseline, [TextPart(page.before_text)])
+    adapter.append_to_last_user_message(working, parts)
+    return _web_decision(web_id, page, after, artifacts)
+
+
+async def _add_pdf_page(
+    policy: EffectivePolicy,
+    adapter: AnthropicAdapter,
+    tier: Tier,
+    web_id: str,
+    page: WebPage,
+    save_files: bool,
+    outputs: Outputs,
+    baseline: dict,
+    working: dict,
+    runner: JobRunner,
+) -> list[AttachmentDecision]:
+    """A downloaded PDF goes in as a document block, then through the PDF optimizer."""
+    assert page.pdf is not None
+    title = wrapper_attribute(page.url)  # the PDF optimizer puts the title between quotes
+    # Tried on a copy first, so that nothing is added if the PDF turns out to be unusable.
+    trial = {"messages": copy.deepcopy(working["messages"])}
+    ref = adapter.append_pdf(trial, page.pdf, title)
+    decision = await _optimize_pdf(
+        policy, adapter, tier, save_files, outputs, trial, ref, runner, name=web_id
+    )
+    # The API is expected to reject a broken, encrypted or too long PDF, and with it the
+    # user's whole request. A PDF that only ran out of time is sent as it is.
+    rejected = decision.action == "passthrough" and decision.reason in _UNUSABLE_PDF_REASONS
+    failed = decision.action == "error" and not decision.reason.startswith(_PDF_TIMED_OUT)
+    if rejected or failed:
+        page.action, page.reason = "error", f"PDF left out: {decision.reason}"
+        return [_web_decision(web_id, page, Metrics(), [])]
+    if save_files:
+        outputs.images[original_artifact(web_id, "application/pdf")] = page.pdf
+    adapter.append_pdf(baseline, page.pdf, title)  # both or neither
+    working["messages"] = trial["messages"]
+    return [_web_decision(web_id, page, Metrics(), []), decision]
+
+
+async def _add_web(
+    record: RequestRecord,
+    policy: EffectivePolicy,
+    adapter: AnthropicAdapter,
+    config: AppConfig,
+    baseline: dict,
+    working: dict,
+    outputs: Outputs,
+    runner: JobRunner,
+) -> None:
+    """Fetch the links in the last user message and add each page to Before and After."""
+    if not policy.web_enabled or policy.web is None or policy.image is None:
+        return
+    tier = model_tier(record.model)
+    try:
+        urls = find_urls(adapter.last_user_text(working), policy.web.max_urls)
+        pages = await prepare_pages(urls, policy.web, config.web, policy.image, tier, runner)
+    except Exception as error:  # a request never fails because of an optimizer
+        record.errors.append(f"web: {_error_reason(error)}")
+        return
+    save_files = config.general.debug_artifacts
+    for number, page in enumerate(pages, start=1):
+        web_id = f"web{number}"
+        try:
+            if page.pdf is not None:
+                record.decisions.extend(
+                    await _add_pdf_page(
+                        policy,
+                        adapter,
+                        tier,
+                        web_id,
+                        page,
+                        save_files,
+                        outputs,
+                        baseline,
+                        working,
+                        runner,
+                    )
+                )
+            elif page.sent_text is not None:
+                record.decisions.append(
+                    _add_text_page(adapter, web_id, page, save_files, outputs, baseline, working)
+                )
+            else:
+                record.decisions.append(_web_decision(web_id, page, Metrics(), []))
+        except Exception as error:
+            record.errors.append(f"{web_id}: {_error_reason(error)}")
 
 
 async def _count(
@@ -399,7 +577,7 @@ async def handle_messages(
     adapter: AnthropicAdapter,
     config: AppConfig,
     storage: Storage,
-    runner: PdfRunner,
+    runner: JobRunner,
 ) -> Response:
     """`headers` must have lower-case names. `policy` and `body` are already validated."""
     original = copy.deepcopy(body)  # exactly what the client sent
@@ -428,6 +606,9 @@ async def handle_messages(
 
     started = time.perf_counter()
     outputs = await _optimize(record, policy, adapter, config, working, runner)
+    # After the client's own attachments, so that downloaded content can never change what
+    # happens to them (it counts against the request's image limits, for example).
+    await _add_web(record, policy, adapter, config, baseline, working, outputs, runner)
     record.timings_ms["optimize_ms"] = _elapsed_ms(started)
 
     if config.general.count_tokens:

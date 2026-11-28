@@ -1,8 +1,11 @@
-"""Runs PDF work in a separate process, which is stopped if it takes too long.
+"""Runs risky parsing work (PDFs, web pages) in a separate process with limits.
 
-A crafted or very dense PDF can keep the PDF libraries busy for a long time. A Python thread
-cannot be stopped from outside, but a process can. This limits time and how many jobs run at
-once. It does not limit memory.
+A crafted or very dense file can keep the parsing libraries busy for a long time, or make
+them use gigabytes of memory. A Python thread cannot be stopped from outside, but a process
+can. This limits running time, how many jobs run at once and, when asked, memory.
+
+The memory limit is checked about every 0.1 s, so it is not a hard wall: a process can go
+somewhat past it before the next check stops it.
 
 JS analogy: running a job in a Web Worker so that `worker.terminate()` can end it.
 """
@@ -15,31 +18,62 @@ from collections.abc import Callable
 from multiprocessing.connection import Connection
 from typing import Any
 
-MAX_PDF_PROCESSES = 2
+import psutil
 
-# How often the waiting thread looks up from the pipe to see whether it should give up.
+MAX_JOB_PROCESSES = 2
+
+# How often the waiting thread looks up from the pipe to check time and memory.
 _CHECK_EVERY_S = 0.1
 _EXIT_WAIT_S = 5.0
 _MAX_REASON_LENGTH = 300
+_MB = 1_000_000
 
 
-class PdfJobError(Exception):
+class JobError(Exception):
     """The job gave no result. The message is meant for the request log."""
 
 
-class TimeBudget:
-    """The running time one PDF may use, shared by all the jobs done for it."""
+class Budget:
+    """What one PDF or web page may use. All the jobs done for it share the running time."""
 
-    def __init__(self, limit_s: float) -> None:
+    def __init__(
+        self,
+        limit_s: float,
+        subject: str = "PDF",
+        unit: str = "PDF",
+        memory_limit_mb: int | None = None,
+    ) -> None:
         self.limit_s = limit_s
         self.used_s = 0.0
+        self.subject = subject  # starts the error messages
+        self.unit = unit  # what the limits apply to
+        self.memory_limit_mb = memory_limit_mb  # None: memory is not watched
 
     @property
     def remaining_s(self) -> float:
         return self.limit_s - self.used_s
 
-    def timed_out(self) -> PdfJobError:
-        return PdfJobError(f"PDF processing timed out (limit {self.limit_s:g} s per PDF)")
+    def error(self, what_happened: str) -> JobError:
+        return JobError(f"{self.subject} {what_happened}")
+
+    def timed_out(self) -> JobError:
+        return self.error(f"processing timed out (limit {self.limit_s:g} s per {self.unit})")
+
+
+def _check_memory(pid: int, budget: Budget) -> None:
+    """Raise if the process holds more memory than allowed, or if that cannot be checked."""
+    if budget.memory_limit_mb is None:
+        return
+    try:
+        used = psutil.Process(pid).memory_info().rss  # memory held in RAM right now
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        return  # it has just ended; reading the pipe will show how
+    except psutil.Error:
+        # Never let a job with a limit run unwatched.
+        raise budget.error("processing stopped: its memory use could not be checked") from None
+    if used > budget.memory_limit_mb * _MB:
+        limit = f"limit {budget.memory_limit_mb} MB per {budget.unit}"
+        raise budget.error(f"processing used too much memory ({limit})")
 
 
 def _child(pipe: Connection, function: Callable[..., Any], args: tuple) -> None:
@@ -55,7 +89,7 @@ def _child(pipe: Connection, function: Callable[..., Any], args: tuple) -> None:
 
 
 def _run_job(
-    function: Callable[..., Any], args: tuple, budget: TimeBudget, stop: threading.Event
+    function: Callable[..., Any], args: tuple, budget: Budget, stop: threading.Event
 ) -> Any:
     """Start a process, wait for its answer, and never leave it running."""
     if budget.remaining_s <= 0:
@@ -73,10 +107,12 @@ def _run_job(
         send.close()
         while True:
             if stop.is_set():
-                raise PdfJobError("PDF processing was cancelled")
+                raise budget.error("processing was cancelled")
             left = deadline - time.monotonic()
             if left <= 0:
                 raise budget.timed_out()
+            assert process.pid is not None  # it has started
+            _check_memory(process.pid, budget)
             if receive.poll(min(left, _CHECK_EVERY_S)):
                 break
         # The answer must be read before waiting for the process to exit: a large one does
@@ -85,11 +121,11 @@ def _run_job(
             succeeded, value = receive.recv()
         except EOFError:
             process.join(_EXIT_WAIT_S)
-            raise PdfJobError(
-                f"PDF process ended without a result (exit code {process.exitcode})"
+            raise budget.error(
+                f"process ended without a result (exit code {process.exitcode})"
             ) from None
         if not succeeded:
-            raise PdfJobError(value)
+            raise JobError(value)
         process.join(_EXIT_WAIT_S)
         return value
     finally:
@@ -102,16 +138,16 @@ def _run_job(
         receive.close()
 
 
-class PdfRunner:
+class JobRunner:
     """Hands out the process slots. One runner is shared by all requests."""
 
-    def __init__(self, max_processes: int = MAX_PDF_PROCESSES) -> None:
+    def __init__(self, max_processes: int = MAX_JOB_PROCESSES) -> None:
         # Like a pool of N tickets: a job waits until one is free.
         self._slots = asyncio.Semaphore(max_processes)
 
-    async def run(self, budget: TimeBudget, function: Callable[..., Any], *args: Any) -> Any:
+    async def run(self, budget: Budget, function: Callable[..., Any], *args: Any) -> Any:
         """`function` must be defined at the top level of a module, so a new process finds it."""
-        async with self._slots:  # waiting here does not use up the PDF's time
+        async with self._slots:  # waiting here does not use up the job's time
             stop = threading.Event()
             # A thread does the waiting, so other requests keep streaming meanwhile.
             job = asyncio.ensure_future(asyncio.to_thread(_run_job, function, args, budget, stop))

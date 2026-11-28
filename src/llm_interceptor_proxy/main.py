@@ -18,7 +18,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from llm_interceptor_proxy.debug.routes import router as debug_router
-from llm_interceptor_proxy.pdf_process import PdfRunner
+from llm_interceptor_proxy.job_process import JobRunner
 from llm_interceptor_proxy.pipeline import handle_messages
 from llm_interceptor_proxy.policy import HeaderError, build_policy, load_config
 from llm_interceptor_proxy.providers.anthropic import AnthropicAdapter, error_response
@@ -63,7 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with httpx.AsyncClient(timeout=timeout) as client:
         app.state.config = config
         app.state.storage = Storage()  # logs/ and debug/ in the folder the server runs from
-        app.state.pdf_runner = PdfRunner()  # shared, so the process limit covers all requests
+        app.state.job_runner = JobRunner()  # shared, so the process limit covers all requests
         app.state.adapter = AnthropicAdapter(
             client,
             api_key=settings.proxy_anthropic_key.get_secret_value(),
@@ -130,5 +130,5 @@ async def messages(request: Request) -> Response:
 
     state = request.app.state
     return await handle_messages(
-        body, headers, policy, state.adapter, state.config, state.storage, state.pdf_runner
+        body, headers, policy, state.adapter, state.config, state.storage, state.job_runner
     )

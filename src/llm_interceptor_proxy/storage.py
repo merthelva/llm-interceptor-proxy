@@ -71,6 +71,19 @@ def pdf_image_artifact(attachment_id: str, filename: str) -> str:
     return f"optimized/{attachment_id}/{filename}"
 
 
+def web_source_artifact(web_id: str) -> str:
+    """A downloaded page, saved as plain text so that it can never open as a web page."""
+    return f"originals/{web_id}-source.txt"
+
+
+def web_markdown_artifact(web_id: str) -> str:
+    return f"optimized/{web_id}/page.md"
+
+
+def web_image_artifact(web_id: str, number: int, media_type: str) -> str:
+    return f"optimized/{web_id}/image-{number}.{_extension(media_type)}"
+
+
 def _decode(data: str) -> bytes | None:
     try:
         return base64.b64decode(data, validate=True)

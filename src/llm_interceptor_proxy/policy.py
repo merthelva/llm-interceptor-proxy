@@ -95,6 +95,9 @@ class PdfRules(_Frozen):
 class WebFetchConfig(_Frozen):
     fetch_timeout_s: float = 15
     max_fetch_bytes: int = 5_000_000
+    # For reading one downloaded page (not for web PDFs, which use the [pdf] limit).
+    time_limit_s: float = Field(default=60, gt=0, allow_inf_nan=False)  # running time
+    memory_limit_mb: int = Field(default=1500, gt=0)  # per process; checked about every 0.1 s
 
 
 class AppConfig(_Frozen):

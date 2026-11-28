@@ -131,6 +131,8 @@ pluggy==1.7.0
     # via pytest
 protobuf==7.36.2
     # via onnxruntime
+psutil==7.2.2
+    # via llm-interceptor-proxy
 pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
 pydantic==2.14.4

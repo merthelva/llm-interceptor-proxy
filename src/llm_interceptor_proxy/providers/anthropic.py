@@ -327,6 +327,59 @@ class AnthropicAdapter:
             new_blocks[-1]["cache_control"] = ref.block["cache_control"]
         blocks[position : position + 1] = new_blocks
 
+    def _last_user_message(self, body: dict) -> dict | None:
+        found = None
+        for _, message in _dicts(body.get("messages")):
+            if message.get("role") == "user":
+                found = message
+        return found
+
+    def last_user_text(self, body: dict) -> str:
+        """What the user wrote in their latest message. Tool results are not included, so a
+        link inside a tool's output is never fetched."""
+        message = self._last_user_message(body)
+        content = message.get("content") if message else None
+        if isinstance(content, str):
+            return content
+        return "\n".join(
+            block["text"]
+            for _, block in _dicts(content)
+            if block.get("type") == "text" and isinstance(block.get("text"), str)
+        )
+
+    def append_to_last_user_message(self, body: dict, parts: list[Part]) -> None:
+        """Add `parts` after everything already in the latest user message."""
+        self._append_blocks(body, [_to_block(part) for part in parts])
+
+    def append_pdf(self, body: dict, data: bytes, title: str) -> AttachmentRef:
+        """Add a PDF as a document block, and say where it is."""
+        block = {
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": "application/pdf",
+                "data": base64.b64encode(data).decode("ascii"),
+            },
+            "title": title,
+        }
+        message = self._append_blocks(body, [block])
+        # `is`, not `==`: two messages can look the same, like `===` on objects.
+        index = next(i for i, item in _dicts(body["messages"]) if item is message)
+        return AttachmentRef("pdf", (index, len(message["content"]) - 1), block)
+
+    def _append_blocks(self, body: dict, blocks: list[dict]) -> dict:
+        message = self._last_user_message(body)
+        if message is None:
+            raise ValueError("the request has no user message")
+        content = message.get("content")
+        if isinstance(content, str):
+            # An empty text block is not accepted by the API, so empty text is dropped.
+            content = [{"type": "text", "text": content}] if content else []
+        elif not isinstance(content, list):
+            raise ValueError("the last user message has no usable content")
+        message["content"] = [*content, *blocks]
+        return message
+
     def __init__(
         self, client: httpx.AsyncClient, api_key: str, base_url: str, default_version: str
     ) -> None:

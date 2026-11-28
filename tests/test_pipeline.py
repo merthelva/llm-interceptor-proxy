@@ -19,7 +19,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import Response
 from test_proxy_passthrough import BODY, URL, Chunks
 
-from llm_interceptor_proxy.pdf_process import PdfRunner
+from llm_interceptor_proxy.job_process import JobRunner
 from llm_interceptor_proxy.pipeline import handle_messages
 from llm_interceptor_proxy.policy import AppConfig, GeneralConfig, build_policy
 from llm_interceptor_proxy.providers.anthropic import AnthropicAdapter
@@ -527,7 +527,7 @@ async def _streaming_response(tmp_path: Path, http: httpx.AsyncClient) -> Respon
     adapter = AnthropicAdapter(http, TEST_KEY, "https://api.anthropic.com", "2023-06-01")
     policy = build_policy({}, config)
     body = {**BODY, "stream": True}
-    return await handle_messages(body, {}, policy, adapter, config, Storage(tmp_path), PdfRunner())
+    return await handle_messages(body, {}, policy, adapter, config, Storage(tmp_path), JobRunner())
 
 
 @pytest.mark.parametrize(

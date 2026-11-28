@@ -10,25 +10,25 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from llm_interceptor_proxy.job_process import JobRunner
 from llm_interceptor_proxy.main import app
-from llm_interceptor_proxy.pdf_process import PdfRunner
 
 TEST_KEY = "sk-ant-test-key"
 
 
 @pytest.fixture
 def in_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run PDF jobs inside this process, so that fakes and spies reach the PDF code.
+    """Run PDF and web page jobs inside this process, so that fakes and spies reach the code.
 
     A function swapped in by a test does not exist in a separate process. Without this, a
     test that checks something never happens would pass even when it does happen.
-    `tests/test_pdf_process.py` covers the real separate process.
+    `tests/test_job_process.py` covers the real separate process.
     """
 
     async def run(self, budget, function, *args):
         return await asyncio.to_thread(function, *args)
 
-    monkeypatch.setattr(PdfRunner, "run", run)
+    monkeypatch.setattr(JobRunner, "run", run)
 
 
 @pytest.fixture

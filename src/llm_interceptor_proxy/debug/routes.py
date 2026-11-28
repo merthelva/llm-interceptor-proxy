@@ -41,6 +41,7 @@ _PAGE_POLICY = (
 _MEDIA_TYPES = {
     ".json": "application/json; charset=utf-8",
     ".md": "text/plain; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",  # a downloaded page's source, shown as text only
     ".jpg": "image/jpeg",
     ".png": "image/png",
     ".gif": "image/gif",
@@ -217,6 +218,32 @@ def _pdf_rows(storage: Storage, record: RequestRecord) -> list[dict]:
     return documents
 
 
+def _web_rows(storage: Storage, record: RequestRecord) -> list[dict]:
+    """One entry per fetched link. Titles, addresses and text all come from other people."""
+    rows = []
+    for decision in record.decisions:
+        if decision.kind != "web":
+            continue
+        details = decision.details  # read back from the log, so shapes are checked
+        listed = details.get("images")
+        listed = listed if isinstance(listed, list) else []
+        files = [item.get("file") for item in listed if isinstance(item, dict)]
+        skipped = details.get("skipped_images")
+        rows.append(
+            {
+                "decision": decision,
+                "details": details,
+                "naive": details.get("naive_markdown_est_tokens"),
+                "markdown": _page_text(storage, record.request_id, decision.artifacts),
+                "images": _page_images(storage, record.request_id, files),
+                "skipped": [item for item in skipped if isinstance(item, dict)]
+                if isinstance(skipped, list)
+                else [],
+            }
+        )
+    return rows
+
+
 def _artifact_path(storage: Storage, request_id: str, path: str) -> Path | None:
     """The saved file to serve, or None if it is missing or must not be served."""
     # The id comes from the URL too. Without this check, an id of ".." would move the
@@ -274,4 +301,5 @@ def detail(request: Request, request_id: str) -> Response:
         links=links,
         images=_image_rows(storage, record),
         pdfs=_pdf_rows(storage, record),
+        web=_web_rows(storage, record),
     )
