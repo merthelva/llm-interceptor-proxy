@@ -80,6 +80,7 @@ class PdfRules(_Frozen):
     table_max_none_ratio: float = 0.10
     table_max_empty_ratio: float = 0.30
     table_search_max_grid: int = 5000  # horizontal x vertical line positions
+    time_limit_s: float = Field(default=120, gt=0, allow_inf_nan=False)  # running time per PDF
     min_text_coverage: float = 0.90
     two_column_detection: bool = True
     vector_object_threshold: int = 200

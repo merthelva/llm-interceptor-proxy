@@ -13,7 +13,6 @@ import base64
 import importlib
 import io
 import json
-import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -479,17 +478,17 @@ def post(client: TestClient, body: dict, **headers: str):
 
 
 @pytest.fixture
-def analyzed(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Records every call to the analyzer, and the thread it ran on."""
-    threads: list[int] = []
+def analyzed(monkeypatch: pytest.MonkeyPatch, in_process: None) -> list[int]:
+    """Records every call to the analyzer."""
+    calls: list[int] = []
     real = pipeline.analyze_pdf
 
     def spy(*args):
-        threads.append(threading.get_ident())
+        calls.append(1)
         return real(*args)
 
     monkeypatch.setattr(pipeline, "analyze_pdf", spy)
-    return threads
+    return calls
 
 
 @pytest.mark.parametrize("level", ["balanced", "aggressive"])
@@ -523,21 +522,6 @@ def test_count_only_analyzes_without_calling_messages(
     post(client, request_with(document(GOOD)), **COUNT_ONLY)
     assert len(analyzed) == 1
     assert not fake["messages"].called
-
-
-def test_analysis_runs_off_the_event_loop_thread(
-    client: TestClient, fake: respx.MockRouter, analyzed: list[int], monkeypatch
-) -> None:
-    loop_threads: list[int] = []
-    real = pipeline._optimize
-
-    async def spy(*args):
-        loop_threads.append(threading.get_ident())
-        return await real(*args)
-
-    monkeypatch.setattr(pipeline, "_optimize", spy)
-    post(client, request_with(document(GOOD)), **COUNT_ONLY)
-    assert analyzed and loop_threads and analyzed[0] != loop_threads[0]
 
 
 @pytest.mark.parametrize(
@@ -607,7 +591,7 @@ def test_unreadable_pdfs_still_reach_the_api(
 
 @pytest.mark.parametrize("crash", [RecursionError("too deep"), MemoryError()])
 def test_a_crashing_analyzer_never_fails_the_request(
-    client: TestClient, fake: respx.MockRouter, tmp_path: Path, monkeypatch, crash
+    client: TestClient, fake: respx.MockRouter, tmp_path: Path, monkeypatch, crash, in_process
 ) -> None:
     def explode(*args):
         raise crash

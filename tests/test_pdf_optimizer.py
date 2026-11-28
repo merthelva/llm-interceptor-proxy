@@ -41,7 +41,6 @@ from test_pdf_analysis import (  # noqa: F401
 )
 from test_pipeline import COUNT_ONLY, counted, fake, records  # noqa: F401
 
-from llm_interceptor_proxy import pipeline
 from llm_interceptor_proxy.optimizers import pdf
 from llm_interceptor_proxy.policy import PdfRules
 from llm_interceptor_proxy.providers import anthropic
@@ -441,8 +440,13 @@ def test_a_trimmed_page_is_not_drawn_larger_than_the_cap(drawn: list) -> None:
 
 
 def test_only_one_page_is_drawn_at_a_time(
-    client: TestClient, fake: respx.MockRouter, monkeypatch: pytest.MonkeyPatch, fixtures_dir: Path
+    client: TestClient,
+    fake: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    fixtures_dir: Path,
+    in_process: None,
 ) -> None:
+    """Within one process. Two PDF processes may each draw one page (approved in Step 9)."""
     locked: list[bool] = []
     real = Page.to_image
 
@@ -466,6 +470,7 @@ def test_a_page_that_cannot_be_drawn_keeps_the_whole_pdf(
     monkeypatch: pytest.MonkeyPatch,
     fixtures_dir: Path,
     failing_draw: int,
+    in_process: None,
 ) -> None:
     calls: list[int] = []
     real = pdf._draw
@@ -553,6 +558,7 @@ def test_too_many_images_keeps_the_pdf_and_draws_nothing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fixtures_dir: Path,
+    in_process: None,
 ) -> None:
     drawn_calls: list[int] = []
     monkeypatch.setattr(pdf, "_draw", lambda *args: drawn_calls.append(1))
@@ -729,28 +735,6 @@ def test_citations_keep_the_document_block(
 ) -> None:
     block = fixture(fixtures_dir, "mixed.pdf", citations={"enabled": True})
     assert sent(client, fake, block) == [block, QUESTION]
-
-
-def test_building_runs_off_the_event_loop_thread(
-    client: TestClient, fake: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import threading
-
-    threads: dict[str, int] = {}
-    real_build, real_optimize = pipeline.build_output, pipeline._optimize
-
-    def build_spy(*args):
-        threads["build"] = threading.get_ident()
-        return real_build(*args)
-
-    async def optimize_spy(*args):
-        threads["loop"] = threading.get_ident()
-        return await real_optimize(*args)
-
-    monkeypatch.setattr(pipeline, "build_output", build_spy)
-    monkeypatch.setattr(pipeline, "_optimize", optimize_spy)
-    sent(client, fake, document(build(text(SENTENCE))))
-    assert threads["build"] != threads["loop"]
 
 
 # --- the debug viewer ----------------------------------------------------------------------

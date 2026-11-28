@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, Response
 from llm_interceptor_proxy.models import AttachmentDecision, Metrics, RequestRecord
 from llm_interceptor_proxy.optimizers.image import ImageResult, optimize_image
 from llm_interceptor_proxy.optimizers.pdf import analyze_pdf, build_output, count_new_images
+from llm_interceptor_proxy.pdf_process import PdfJobError, PdfRunner, TimeBudget
 from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy, ImageConfig
 from llm_interceptor_proxy.providers.anthropic import (
     AnthropicAdapter,
@@ -151,6 +152,7 @@ async def _optimize_pdf(
     outputs: Outputs,
     body: dict,
     ref: AttachmentRef,
+    runner: PdfRunner,
 ) -> AttachmentDecision:
     """Replace one PDF with text and pictures. Whatever goes wrong, the PDF stays as sent."""
     assert policy.pdf is not None and policy.image is not None  # only level "off" has none
@@ -189,8 +191,11 @@ async def _optimize_pdf(
             return decision("passthrough", keep)
         data = base64.b64decode(source["data"], validate=True)
         size = len(data)
-        # In a separate thread: reading a long PDF takes many seconds.
-        analysis = await asyncio.to_thread(
+        # In a separate process, which is stopped if this PDF takes too long. Reading and
+        # building share one time limit.
+        budget = TimeBudget(policy.pdf_rules.time_limit_s)
+        analysis = await runner.run(
+            budget,
             analyze_pdf,
             data,
             policy.pdf_rules,
@@ -225,7 +230,8 @@ async def _optimize_pdf(
             return decision("passthrough", limit, analysis.page_count, details, files)
 
         title, context = ref.block.get("title"), ref.block.get("context")
-        built = await asyncio.to_thread(
+        built = await runner.run(
+            budget,
             build_output,
             data,
             analysis,
@@ -269,6 +275,8 @@ async def _optimize_pdf(
             estimate=built.estimate_before,
             after=after,
         )
+    except PdfJobError as error:  # its message already says what happened
+        return decision("error", str(error))
     except Exception as error:  # a request never fails because of an optimizer
         return decision("error", _error_reason(error))
 
@@ -279,6 +287,7 @@ async def _optimize(
     adapter: AnthropicAdapter,
     config: AppConfig,
     working: dict,
+    runner: PdfRunner,
 ) -> Outputs:
     """Change `working` in place and record a decision for each attachment looked at."""
     outputs = Outputs()
@@ -310,7 +319,7 @@ async def _optimize(
     for ref in reversed(refs):
         if ref.kind == "pdf":
             done[ref.path] = await _optimize_pdf(
-                policy, adapter, run.tier, run.save_files, outputs, working, ref
+                policy, adapter, run.tier, run.save_files, outputs, working, ref, runner
             )
     record.decisions.extend(done[ref.path] for ref in refs)  # in the order they were sent
     return outputs
@@ -390,6 +399,7 @@ async def handle_messages(
     adapter: AnthropicAdapter,
     config: AppConfig,
     storage: Storage,
+    runner: PdfRunner,
 ) -> Response:
     """`headers` must have lower-case names. `policy` and `body` are already validated."""
     original = copy.deepcopy(body)  # exactly what the client sent
@@ -417,7 +427,7 @@ async def handle_messages(
     )
 
     started = time.perf_counter()
-    outputs = await _optimize(record, policy, adapter, config, working)
+    outputs = await _optimize(record, policy, adapter, config, working, runner)
     record.timings_ms["optimize_ms"] = _elapsed_ms(started)
 
     if config.general.count_tokens:
