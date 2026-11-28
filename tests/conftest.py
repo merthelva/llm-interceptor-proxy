@@ -37,7 +37,7 @@ def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClie
     # optimizer.toml there, so the app uses its built-in defaults.
     monkeypatch.chdir(tmp_path)
     # Environment variables win over the secrets file, so tests never use the real key.
-    monkeypatch.setenv("ANTHROPIC_API_KEY", TEST_KEY)
+    monkeypatch.setenv("PROXY_ANTHROPIC_KEY", TEST_KEY)
     # `with` runs the app's startup and shutdown code.
     # The default base URL uses the host "testserver", which is not a local host name.
     with TestClient(app, base_url="http://127.0.0.1:8000") as test_client:

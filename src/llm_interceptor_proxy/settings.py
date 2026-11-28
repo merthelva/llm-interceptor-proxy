@@ -6,14 +6,14 @@ JS analogy: a Zod-validated `process.env`, like `env.mjs` in a Next.js app.
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-MISSING_KEY_MESSAGE = "ANTHROPIC_API_KEY missing in .env"
+MISSING_KEY_MESSAGE = "PROXY_ANTHROPIC_KEY missing in .env"
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # SecretStr prints as ********** so a stray log line cannot leak the key.
-    anthropic_api_key: SecretStr
+    proxy_anthropic_key: SecretStr
     openai_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
 
@@ -28,7 +28,7 @@ def load_settings() -> Settings:
         raise RuntimeError(MISSING_KEY_MESSAGE) from None
 
     # A stray space or line break would make the key an illegal HTTP header.
-    key = settings.anthropic_api_key.get_secret_value().strip()
+    key = settings.proxy_anthropic_key.get_secret_value().strip()
     if not key:
         raise RuntimeError(MISSING_KEY_MESSAGE)
-    return settings.model_copy(update={"anthropic_api_key": SecretStr(key)})
+    return settings.model_copy(update={"proxy_anthropic_key": SecretStr(key)})

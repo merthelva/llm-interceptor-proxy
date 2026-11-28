@@ -66,7 +66,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.pdf_runner = PdfRunner()  # shared, so the process limit covers all requests
         app.state.adapter = AnthropicAdapter(
             client,
-            api_key=settings.anthropic_api_key.get_secret_value(),
+            api_key=settings.proxy_anthropic_key.get_secret_value(),
             base_url=config.general.upstream_base_url,
             default_version=config.general.default_anthropic_version,
         )

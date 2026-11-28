@@ -28,7 +28,7 @@ MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 def script(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     # An empty folder: reports land there, and no secrets file or optimizer.toml is read.
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", TEST_KEY)
+    monkeypatch.setenv("PROXY_ANTHROPIC_KEY", TEST_KEY)
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
     return importlib.import_module("metadata_experiment")
 
@@ -337,11 +337,11 @@ def test_missing_key_sends_nothing(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.delenv("PROXY_ANTHROPIC_KEY")
 
     assert script.main([str(pdf_path)]) == 1
 
-    assert "No verdict: ANTHROPIC_API_KEY missing" in capsys.readouterr().err
+    assert "No verdict: PROXY_ANTHROPIC_KEY missing" in capsys.readouterr().err
     assert not api.calls
 
 

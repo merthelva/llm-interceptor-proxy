@@ -46,32 +46,32 @@ def test_missing_api_key_fails_with_clear_message(
 ) -> None:
     monkeypatch.chdir(tmp_path)  # a folder with no secrets file
     if value is None:
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("PROXY_ANTHROPIC_KEY", raising=False)
     else:
-        monkeypatch.setenv("ANTHROPIC_API_KEY", value)
-    with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY missing in .env"):
+        monkeypatch.setenv("PROXY_ANTHROPIC_KEY", value)
+    with pytest.raises(RuntimeError, match="PROXY_ANTHROPIC_KEY missing in .env"):
         load_settings()
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        "ANTHROPIC_API_KEY=sk-ant-from-file",
-        'ANTHROPIC_API_KEY="sk-ant-from-file"',  # quotes around the value
-        "anthropic_api_key=sk-ant-from-file",
+        "PROXY_ANTHROPIC_KEY=sk-ant-from-file",
+        'PROXY_ANTHROPIC_KEY="sk-ant-from-file"',  # quotes around the value
+        "proxy_anthropic_key=sk-ant-from-file",
     ],
 )
 def test_api_key_name_in_the_secrets_file_matches_in_any_case(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str
 ) -> None:
     monkeypatch.chdir(tmp_path)  # a temporary folder, so the real file is never read
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("PROXY_ANTHROPIC_KEY", raising=False)
     (tmp_path / ".env").write_text(f"{line}\n")
-    assert load_settings().anthropic_api_key.get_secret_value() == "sk-ant-from-file"
+    assert load_settings().proxy_anthropic_key.get_secret_value() == "sk-ant-from-file"
 
 
 def test_api_key_is_trimmed_and_masked(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "  sk-ant-secret\n")
+    monkeypatch.setenv("PROXY_ANTHROPIC_KEY", "  sk-ant-secret\n")
     settings = load_settings()
-    assert settings.anthropic_api_key.get_secret_value() == "sk-ant-secret"
+    assert settings.proxy_anthropic_key.get_secret_value() == "sk-ant-secret"
     assert "sk-ant-secret" not in repr(settings)

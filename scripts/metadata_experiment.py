@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     print(describe_leftovers(page_leftovers(variants["stripped.pdf"])))
 
     try:
-        key = load_settings().anthropic_api_key.get_secret_value()
+        key = load_settings().proxy_anthropic_key.get_secret_value()
         print(f"Counting tokens with {args.model} (free; uploads all three files)...", flush=True)
         counts = asyncio.run(count_variants(variants, args.model, key))
     except RuntimeError as error:
