@@ -1,0 +1,54 @@
+name: CI
+
+# When GitHub runs this: on every pull request, and on every push to main.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# This workflow may only read the code. It needs no secrets and no API key.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      # Let each system finish, even if the other one fails first.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm] # x64, ARM64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # Each action is pinned to an exact commit, so its code cannot change under us.
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.0" # the version named in the README
+
+      # --locked: stop if uv.lock is out of date, instead of quietly changing it.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Make the sample files
+        id: fixtures
+        run: make fixtures
+
+      # The three parts of `make check`, kept separate so a failure is easy to find.
+      # The `if` lines let a later check run even when an earlier one has failed.
+      - name: Lint
+        run: make lint
+
+      - name: Check types
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        run: make typecheck
+
+      - name: Test
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        run: make test
