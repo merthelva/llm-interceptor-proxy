@@ -4,6 +4,10 @@ Total rules: each level is added up on its own, files and web pages are never ad
 together, a file used by several cases counts once, and only rows with two real counts and
 no problems are added. Real counts are never mixed with local estimates.
 
+A full run also gets a quality table, and a headline for the files (and, apart from them,
+the web pages) that passed. A file passes only if EVERY selected question about it did.
+A run that stopped early gets no headline, because a question may never have been asked.
+
 The page is opened straight from disk. It has no JavaScript, and everything from the JSON
 (file names, reasons that quote web pages) is treated as untrusted text.
 
@@ -27,6 +31,11 @@ _GROUPS = (("Files (images and PDFs)", ("image", "pdf")), ("Web pages", ("web",)
 
 
 # The shape of the JSON file, checked before anything is shown. Strict: "5" is not a count.
+class Verdict(BaseModel):
+    equivalent: StrictBool | None  # strict: "false" must never be read as a yes or a no
+    reason: str = ""
+
+
 class Row(BaseModel):
     case: str
     kind: Literal["image", "pdf", "web"]
@@ -45,12 +54,37 @@ class Row(BaseModel):
     truncated_chars: StrictInt | None = None
     web_images_sent: StrictInt | None = None
     optimize_ms: float | None = None
+    # Full mode only:
+    question: str | None = None
+    expected: str | None = None
+    answer: str | None = None
+    answer_note: str | None = None
+    expected_match: StrictBool | None = None
+    stop_reason: str | None = None
+    judge: Verdict | None = None
+    judge_note: str | None = None
+    judge_request_id: str | None = None
+    judge_input_tokens: StrictInt | None = None
+    judge_output_tokens: StrictInt | None = None
+    actual_input_tokens: StrictInt | None = None
+    output_tokens: StrictInt | None = None
+    unchanged: StrictBool = False
+    evidence_sent: StrictBool | None = None
+
+
+class Calls(BaseModel):
+    answers: StrictInt
+    judge: StrictInt
 
 
 class Report(BaseModel):
     started_at: str
-    mode: Literal["count"]  # the quality table for full mode comes in Step 11
+    mode: Literal["count", "full"]
     model: str
+    judge_model: str | None = None
+    skip_judge: StrictBool = False
+    planned_calls: Calls | None = None
+    paid_calls: Calls | None = None
     proxy: str = DEFAULT_PROXY
     stopped_early: str | None = None
     results: list[Row]
@@ -140,6 +174,63 @@ def summaries(rows: list[Row]) -> list[dict]:
     return groups
 
 
+def passed(row: Row) -> bool:
+    """A trustworthy measurement with the right answer. Checked again here from the parts.
+
+    For a web page the supporting text must also have been sent. Without it, a right answer
+    may come from the model's memory.
+    """
+    return (
+        usable(row)
+        and row.answer_note is None
+        and row.expected_match is True
+        and (row.kind != "web" or row.evidence_sent is True)
+    )
+
+
+def headlines(rows: list[Row]) -> list[dict]:
+    """Per group and level: the savings on what passed, with the all-usable savings beside it."""
+    result = []
+    for _, kinds in _GROUPS:
+        web = kinds == ("web",)
+        cards = []
+        for level in LEVELS:
+            at_level = [
+                row
+                for row in rows
+                if row.kind in kinds and row.level == level and row.status != "not_applicable"
+            ]
+            if level == "off" or not at_level:
+                continue
+            sources: dict[str, list[Row]] = {}
+            for row in at_level:
+                sources.setdefault(row.source, []).append(row)
+            good = [m for m in sources.values() if all(passed(row) for row in m)]
+            good_rows = [row for members in good for row in members]
+            cards.append(
+                {
+                    "level": level,
+                    "passed": len(good),
+                    "of": len(sources),
+                    "questions": len(at_level),
+                    "total": _total(good_rows)["total"],
+                    "all": _total(at_level),
+                    "simple": _simple_total(good_rows) if web else None,
+                }
+            )
+        if cards:
+            noun = "web pages" if web else "files"
+            result.append(
+                {
+                    "title": f"Savings on {noun} that passed their check questions",
+                    "noun": noun,
+                    "web": web,
+                    "cards": cards,
+                }
+            )
+    return result
+
+
 def charts(rows: list[Row]) -> list[dict]:
     """One chart per case. Bars are scaled to the largest number within that case only."""
     cases: dict[str, list[Row]] = {}
@@ -178,19 +269,31 @@ def table_rows(report: Report) -> list[dict]:
         base = local_proxy_url(report.proxy)
     except argparse.ArgumentTypeError:
         base = DEFAULT_PROXY
+
+    def link_to(request_id: str | None) -> str | None:
+        # Only an id in the proxy's own format ever becomes part of a link.
+        if request_id and is_request_id(request_id):
+            return f"{base}/_debug/{request_id}"
+        return None
+
     rows = []
     for row in report.results:
-        link = None
-        # Only an id in the proxy's own format ever becomes part of a link.
-        if row.request_id and is_request_id(row.request_id):
-            link = f"{base}/_debug/{row.request_id}"
         result = None
         if usable(row):
             result = saving(row.tokens_before or 0, row.tokens_after or 0)
         simple = None
         if usable(row) and row.tokens_simple is not None:
             simple = saving(row.tokens_simple, row.tokens_after or 0)
-        rows.append({"row": row, "link": link, "saving": result, "simple": simple})
+        rows.append(
+            {
+                "row": row,
+                "link": link_to(row.request_id),
+                "judge_link": link_to(row.judge_request_id),
+                "passed": passed(row),
+                "saving": result,
+                "simple": simple,
+            }
+        )
     return rows
 
 
@@ -220,6 +323,9 @@ def render(report: Report) -> str:
         groups=summaries(report.results),
         charts=charts(report.results),
         rows=rows,
+        full=report.mode == "full",
+        headlines=headlines(report.results) if report.mode == "full" else [],
+        quality=[r for r in rows if r["row"].status != "not_applicable"],
         web_rows=[r for r in rows if r["row"].kind == "web" and r["row"].level != "off"],
         failed=sum(row.status == "failed" for row in report.results),
     )

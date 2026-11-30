@@ -33,6 +33,7 @@ CASE_IDS = [
     "mixed_chart",
     "two_column",
     "complex_table",
+    "complex_table_islands",
     "scanned",
     "web_python_wiki",
     "web_python_tutorial",
@@ -218,7 +219,11 @@ def test_manifest_lists_every_case_with_the_exact_keys(built: Path) -> None:
     assert [case["id"] for case in listed] == CASE_IDS
     for case in listed:
         source = "url" if case["kind"] == "web" else "path"
-        assert list(case) == ["id", "kind", source, "question", "expected"]
+        keys = ["id", "kind", source, "question", "expected"]
+        if source == "url":
+            assert list(case) == [*keys, "accept", "evidence"]
+        else:
+            assert list(case) in (keys, [*keys, "accept"])
         assert case["kind"] in ("image", "pdf", "web")
         if source == "path":
             relative = Path(case["path"]).relative_to("fixtures")
@@ -227,12 +232,35 @@ def test_manifest_lists_every_case_with_the_exact_keys(built: Path) -> None:
             assert case["url"].startswith("https://")
 
 
-@pytest.mark.parametrize("case_id", ["text_only", "mixed_table", "two_column", "complex_table"])
+@pytest.mark.parametrize(
+    "case_id",
+    ["text_only", "mixed_table", "two_column", "complex_table", "complex_table_islands"],
+)
 def test_expected_answer_is_in_the_pdf_text(built: Path, case_id: str) -> None:
     (case,) = [case for case in cases(built / "manifest.toml") if case["id"] == case_id]
     with pdfplumber.open(built / Path(case["path"]).relative_to("fixtures")) as pdf:
         text = flat(" ".join(page.extract_text() for page in pdf.pages))
     assert case["expected"] in text
+
+
+def test_the_islands_answer_is_in_the_islands_row_and_nowhere_else(built: Path) -> None:
+    with pdfplumber.open(built / "generated" / "complex_table.pdf") as pdf:
+        (table,) = pdf.pages[0].extract_tables()
+        everything = pdf.pages[0].extract_text()
+    (islands,) = [row for row in table if row[0] == "Region Islands"]
+    assert islands[table[2].index("2026")] == "3,278"
+    assert everything.count("3,278") == 1
+
+
+def test_every_question_asks_for_the_value_alone(make_fixtures) -> None:
+    for case in make_fixtures.CASES:
+        assert case["question"].endswith(" Answer with only the value, nothing else.")
+
+
+def test_no_web_question_gives_away_its_own_supporting_text(make_fixtures) -> None:
+    for case in make_fixtures.CASES:
+        if case["kind"] == "web":
+            assert case["evidence"].casefold() not in case["question"].casefold()
 
 
 def test_committed_manifest_keeps_every_default_case(make_fixtures) -> None:

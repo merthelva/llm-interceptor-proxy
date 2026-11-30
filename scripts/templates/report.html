@@ -52,13 +52,22 @@
   td.long { overflow-wrap: anywhere; min-width: 160px; }
   td.n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   td.id { white-space: nowrap; }
+  /* An answer can be long: it keeps its line breaks and scrolls inside its own box. */
+  .answer { white-space: pre-wrap; max-height: 9em; overflow: auto; border-left: 3px solid var(--line);
+            padding-left: 6px; margin: 2px 0 4px; }
+  .label { display: inline-block; background: var(--warn); border-radius: 3px; padding: 0 4px; }
   a { color: var(--after); }
 </style>
 </head>
 <body>
 <h1>Token benchmark</h1>
-<p class="muted">Started {{ report.started_at }} · mode {{ report.mode }} · model {{ report.model }}
-· {{ report.results | length }} rows · {{ failed }} failed</p>
+<p class="muted">Started {{ report.started_at }} · mode {{ report.mode }} ·
+{% if full %}answers by {{ report.model }} ·
+{{ "judge not run" if report.skip_judge else "judged by " ~ (report.judge_model or "unknown model") }}
+{% else %}model {{ report.model }}{% endif %}
+· {{ report.results | length }} rows · {{ failed }} failed
+{% if full and report.paid_calls %}· paid calls sent: {{ report.paid_calls.answers }} answers,
+{{ report.paid_calls.judge }} judge{% endif %}</p>
 
 {% if report.stopped_early %}
 <p class="warn"><strong>The run stopped early, so rows are missing:</strong> {{ report.stopped_early }}</p>
@@ -70,12 +79,114 @@
 <div class="warn">
   <strong>What these numbers do not show</strong>
   <ul>
+    {% if full %}
+    <li>Only one or two questions were asked per file. Passing them does not show that quality is
+      preserved for other questions or other documents.</li>
+    <li>This is one run. The same question can get a different answer next time.</li>
+    <li>These results are for the models named above. They do not show how another model behaves.</li>
+    <li>"Expected ✓" means the whole answer matched an accepted way of writing it. A right answer
+      written another way, or with extra words, shows ✗, so read the answers.</li>
+    <li>"Judge ✓" only means the answer agrees with the answer at level off, not that either is
+      correct. The judge reads model replies, which could try to steer it.</li>
+    <li>A row marked "unchanged" sent the same attachment as level off, so it says nothing about
+      the optimizer.</li>
+    <li>A right web answer can come from the model's training, even when the text was sent.</li>
+    <li>Before and After are free token counts. Billed input tokens are shown per answer.</li>
+    {% else %}
     <li>No question was answered. A saving says nothing about whether the answer can still be found.</li>
-    <li>Content that is cut or dropped also counts as "saved".</li>
     <li>These are free token counts for one model, not billed usage.</li>
+    {% endif %}
+    <li>Content that is cut or dropped also counts as "saved".</li>
     <li>Generated test files and a few public pages do not show what real documents will save.</li>
   </ul>
 </div>
+
+{% if full %}
+{% if report.stopped_early %}
+<h2>Quality headline</h2>
+<p class="warn"><strong>No headline: the run stopped early.</strong> A question may never have been
+asked, so no file can be said to have passed all of its questions.</p>
+{% else %}
+{% for headline in headlines %}
+<h2>{{ headline.title }}</h2>
+<p class="muted">Of the total tokens, not an average of percentages. Each of the {{ headline.noun }}
+counts once, and only if every selected question about it passed. A question passes when the answer
+matches the expected one{% if headline.web %} and the supporting text was in what was sent{% endif %}.
+The judge does not decide it.{% if headline.web %} <strong>Against raw HTML, which overstates the
+gain.</strong>{% endif %}</p>
+<div class="cards">
+  {% for card in headline.cards %}
+  <div class="card">
+    <h3>{{ card.level }}</h3>
+    <div class="big">{% if card.total %}{{ card.total.pct | percent }}{% else %}nothing passed{% endif %}</div>
+    <div>{{ card.passed }} of {{ card.of }} {{ headline.noun }} passed ({{ card.questions }} question(s) asked)</div>
+    {% if card.total %}
+    <div>before {{ card.total.before | number }} → after {{ card.total.after | number }}</div>
+    {% endif %}
+    <div class="muted">all usable {{ headline.noun }}, passed or not:
+      {% if card.all.total %}{{ card.all.total.pct | percent }}
+      ({{ card.all.rows }} counted){% else %}no usable rows{% endif %}</div>
+    {% if card.simple %}
+    <div class="muted">passed pages against simple Markdown:
+      {% if card.simple.total %}{{ card.simple.total.pct | percent }}
+      ({{ card.simple.rows }} counted, {{ card.simple.without }} without this count;
+      {{ card.simple.truncated_chars | number }} characters cut){% else %}no comparison{% endif %}</div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endfor %}
+{% endif %}
+
+<h2>Answer quality</h2>
+<p class="muted">Answers and judge reasons are model replies, shown as plain text. Level off is the
+reference the judge compares with.</p>
+<div class="scroll">
+<table>
+  <tr><th>case</th><th>level</th><th>expected answer</th><th>question and answer</th><th>judge</th>
+      <th>tokens</th><th>request</th></tr>
+  {% for item in quality %}
+  {% set row = item.row %}
+  <tr>
+    <td>{{ row.case }}</td>
+    <td>{{ row.level }}</td>
+    <td>
+      {% if row.status == "failed" %}<span class="bad">row failed</span><br>
+      {% elif row.expected_match is none or row.answer_note %}— no usable answer<br>
+      {% elif row.expected_match %}✓ matches<br>
+      {% else %}<span class="bad">✗ does not match</span><br>{% endif %}
+      {% if row.unchanged %}<span class="label">unchanged: original sent</span><br>{% endif %}
+      {% if row.kind == "web" and row.level != "off" and row.status == "ok" %}
+      {% if row.evidence_sent is none %}<span class="label">supporting text: could not check</span>
+      {% elif not row.evidence_sent %}<span class="label">{% if row.expected_match %}right answer, supporting text not sent{% else %}supporting text not sent{% endif %}</span>
+      {% else %}supporting text sent{% endif %}
+      {% endif %}
+    </td>
+    <td class="long">
+      {{ row.question or "" }}
+      <div>expected: <strong>{{ row.expected or "—" }}</strong></div>
+      {% if row.answer %}<div class="answer">{{ row.answer }}</div>{% endif %}
+      {% if row.answer_note %}<div>{{ row.answer_note }}</div>{% endif %}
+      {% for problem in row.problems %}<div class="bad">{{ problem }}</div>{% endfor %}
+    </td>
+    <td class="long">
+      {% if row.judge %}
+      {% if row.judge.equivalent is none %}<strong>?</strong>
+      {% elif row.judge.equivalent %}<strong>✓</strong> agrees
+      {% else %}<strong class="bad">✗</strong> differs{% endif %}
+      <div class="answer">{{ row.judge.reason }}</div>
+      {% else %}—{% endif %}
+      {% if row.judge_note %}<div class="muted">{{ row.judge_note }}</div>{% endif %}
+    </td>
+    <td class="n">counted {{ row.tokens_after | number }}<br>billed in {{ row.actual_input_tokens | number }}<br>out {{ row.output_tokens | number }}
+      {% if row.judge %}<br>judge in {{ row.judge_input_tokens | number }}<br>judge out {{ row.judge_output_tokens | number }}{% endif %}</td>
+    <td class="id">{% if item.link %}<a href="{{ item.link }}">{{ row.request_id }}</a>{% else %}{{ row.request_id or "—" }}{% endif %}
+      {% if item.judge_link %}<br><a href="{{ item.judge_link }}">judge request</a>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% endif %}
 
 <h2>Totals</h2>
 <p class="muted">Each level is added up on its own, and files are never added to web pages. A file

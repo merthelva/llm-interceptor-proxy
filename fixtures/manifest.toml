@@ -5,75 +5,93 @@
 id = "large_photo"
 kind = "image"
 path = "fixtures/generated/large_photo.jpg"
-question = "What is the invoice total shown in the image?"
+question = "What is the invoice total shown in the image? Answer with only the value, nothing else."
 expected = "4,250"
+accept = ["4,250 EUR", "EUR 4,250", "€4,250", "4,250 €", "4,250 euros", "4,250.00 EUR", "4,250.00"]
 
 [[case]]
 id = "screenshot_borders"
 kind = "image"
 path = "fixtures/generated/screenshot_borders.png"
-question = "What is the status of order A-1093?"
+question = "What is the status of order A-1093? Answer with only the value, nothing else."
 expected = "SHIPPED"
 
 [[case]]
 id = "text_only"
 kind = "pdf"
 path = "fixtures/generated/text_only.pdf"
-question = "What is the project codename?"
+question = "What is the project codename? Answer with only the value, nothing else."
 expected = "BLUE HERON"
 
 [[case]]
 id = "mixed_table"
 kind = "pdf"
 path = "fixtures/generated/mixed.pdf"
-question = "How many units of Widget B are listed?"
+question = "How many units of Widget B are listed? Answer with only the value, nothing else."
 expected = "340"
+accept = ["340 units"]
 
 [[case]]
 id = "mixed_chart"
 kind = "pdf"
 path = "fixtures/generated/mixed.pdf"
-question = "Which quarter has the highest bar in the chart on page 2?"
-expected = "Q4"
+question = "What number is shown above the Q3 bar in the chart on page 2? Answer with only the value, nothing else."
+expected = "95"
 
 [[case]]
 id = "two_column"
 kind = "pdf"
 path = "fixtures/generated/two_column.pdf"
-question = "What is the annual budget?"
+question = "What is the annual budget? Answer with only the value, nothing else."
 expected = "1.8 million"
+accept = ["1.8 million dollars", "$1.8 million", "$1.8 million dollars", "$1.8M", "1.8M", "$1,800,000", "1,800,000", "1,800,000 dollars", "USD 1.8 million", "1.8 million USD"]
 
 [[case]]
 id = "complex_table"
 kind = "pdf"
 path = "fixtures/generated/complex_table.pdf"
-question = "What is the 2025 value for Region North?"
+question = "What is the 2025 value for Region North? Answer with only the value, nothing else."
 expected = "7,412"
+accept = ["7,412 kEUR", "kEUR 7,412"]
+
+[[case]]
+id = "complex_table_islands"
+kind = "pdf"
+path = "fixtures/generated/complex_table.pdf"
+question = "What is the 2026 forecast for Region Islands? Answer with only the value, nothing else."
+expected = "3,278"
+accept = ["3,278 kEUR", "kEUR 3,278"]
 
 [[case]]
 id = "scanned"
 kind = "pdf"
 path = "fixtures/generated/scanned.pdf"
-question = "What is the contract number?"
+question = "What is the contract number? Answer with only the value, nothing else."
 expected = "KX-55821"
 
 [[case]]
 id = "web_python_wiki"
 kind = "web"
 url = "https://en.wikipedia.org/wiki/Python_(programming_language)"
-question = "Who designed Python according to this page?"
-expected = "Guido van Rossum"
+question = "According to this page, by how many times did Google's Unladen Swallow project aim to speed up the Python interpreter? Answer with only the value, nothing else."
+expected = "five"
+accept = ["5", "five-fold", "fivefold", "5-fold", "5x", "5×", "five times", "5 times"]
+evidence = "speed up the Python interpreter five-fold"
 
 [[case]]
 id = "web_python_tutorial"
 kind = "web"
 url = "https://docs.python.org/3/tutorial/introduction.html"
-question = "Which character starts a comment in Python according to this page?"
-expected = "#"
+question = "In this page's example where rgba = rgb, what string is appended to rgba? Answer with only the value, nothing else."
+expected = "Alph"
+accept = ["\"Alph\"", "'Alph'"]
+evidence = "rgba.append(\"Alph\")"
 
 [[case]]
 id = "web_mdn_img"
 kind = "web"
 url = "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/img"
-question = "Which attribute provides alternative text for an image?"
-expected = "alt"
+question = "In this page's example that uses both srcset and sizes, what is the image's alt text? Answer with only the value, nothing else."
+expected = "The time is 12:45."
+accept = ["\"The time is 12:45.\"", "\"The time is 12:45\"", "'The time is 12:45.'", "'The time is 12:45'"]
+evidence = "alt=\"The time is 12:45.\""

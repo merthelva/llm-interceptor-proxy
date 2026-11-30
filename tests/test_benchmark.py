@@ -443,12 +443,6 @@ def test_the_real_client_ignores_system_proxies_and_redirects(
 # --- refusing to start ----------------------------------------------------------------------
 
 
-def test_full_mode_is_not_built_yet(bench: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit):
-        bench.parse_args(["--mode", "full"])
-    assert "Step 11" in capsys.readouterr().err
-
-
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
@@ -474,7 +468,9 @@ def test_a_bad_choice_sends_nothing(
 
 def test_the_real_manifest_loads(bench: ModuleType) -> None:
     cases = bench.load_cases(Path(__file__).parents[1] / "fixtures" / "manifest.toml")
-    assert len(cases) == 11
+    assert len(cases) == 12
+    assert all(case.expected for case in cases)
+    assert all(case.evidence for case in cases if case.kind == "web")  # full mode needs it
     assert [case.kind for case in cases].count("web") == 3
 
 

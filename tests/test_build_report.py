@@ -188,6 +188,142 @@ def test_the_web_card_at_off_says_not_applicable(report: ModuleType) -> None:
     assert "no page is fetched at level off" in page and "no usable rows" not in page
 
 
+# --- full mode: quality and the headline ----------------------------------------------------
+
+
+def asked(case: str, level: str = "balanced", match: object = True, **more) -> dict:
+    values = {"question": "What?", "expected": "340", "answer": "340", "expected_match": match}
+    return result(case, level, **{**values, **more})
+
+
+def headline(report: ModuleType, *results: dict, noun: str = "files", level: str = "balanced"):
+    [found] = [h for h in report.headlines(parsed(report, *results)) if h["noun"] == noun]
+    [card_] = [c for c in found["cards"] if c["level"] == level]
+    return card_
+
+
+def test_a_file_counts_only_if_every_question_about_it_passed(report: ModuleType) -> None:
+    mixed = {"source": "fixtures/mixed.pdf"}
+    one = headline(
+        report,
+        asked("table", before=1000, after=500, **mixed),
+        asked("chart", match=False, before=1001, after=501, **mixed),
+        asked("other", before=3000, after=2700),
+    )
+    assert (one["passed"], one["of"], one["questions"]) == (1, 2, 3)
+    assert (one["total"]["before"], one["total"]["after"]) == (3000, 2700)
+    # Beside it: every usable file, passed or not, the repeated one counted once.
+    assert (one["all"]["total"]["before"], one["all"]["total"]["after"]) == (4000, 3200)
+
+
+def test_a_passed_file_counts_once_and_savings_are_of_the_totals(report: ModuleType) -> None:
+    mixed = {"source": "fixtures/mixed.pdf"}
+    one = headline(
+        report,
+        asked("table", before=100, after=10, **mixed),
+        asked("chart", before=101, after=11, **mixed),
+        asked("big", before=900, after=900),
+    )
+    # 90 of 1,000 tokens. The spec's average of percentages would say 45%.
+    assert (one["total"]["before"], one["total"]["after"], one["total"]["pct"]) == (1000, 910, 9.0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"match": False},
+        {"match": None},
+        {"answer_note": "cut off at the token limit"},
+        # Each of these claims a match but cannot be trusted.
+        {"status": "failed", "problems": ["broke"]},
+        {"problems": ["broke"]},
+        {"tokens_before_estimated": True},
+    ],
+)
+def test_only_a_trusted_right_answer_passes(report: ModuleType, bad: dict) -> None:
+    one = headline(report, asked("a", **bad))
+    assert (one["passed"], one["of"], one["total"]) == (0, 1, None)
+    assert "nothing passed" in html_of(report, asked("a", **bad), mode="full")
+
+
+@pytest.mark.parametrize("agrees", [False, None, True])
+def test_the_judge_does_not_decide_the_headline(report: ModuleType, agrees: object) -> None:
+    right = asked("a", judge={"equivalent": agrees, "reason": "r"})
+    wrong = asked("b", match=False, judge={"equivalent": agrees, "reason": "r"})
+    assert headline(report, right, wrong)["passed"] == 1
+
+
+def test_off_has_no_headline_and_files_never_mix_with_web(report: ModuleType) -> None:
+    rows = parsed(
+        report,
+        asked("a", "off", before=500, after=500),
+        asked("a", before=1000, after=400),
+        {**web("w", 9000, 100, 200, expected_match=True, evidence_sent=True)},
+    )
+    files, pages = report.headlines(rows)
+    assert [c["level"] for c in files["cards"]] == ["balanced"]
+    assert files["cards"][0]["total"]["before"] == 1000
+    assert pages["cards"][0]["total"]["before"] == 9000
+    assert pages["cards"][0]["simple"]["total"] == {
+        "before": 200,
+        "after": 100,
+        "saved": 100,
+        "pct": 50.0,
+    }
+
+
+@pytest.mark.parametrize("sent", [False, None])
+def test_a_web_page_passes_only_if_the_supporting_text_was_sent(
+    report: ModuleType, sent: object
+) -> None:
+    page_row = web("w", 9000, 100, None, expected_match=True, evidence_sent=sent)
+    assert headline(report, page_row, noun="web pages")["passed"] == 0
+    page = html_of(report, page_row, mode="full")
+    label = "right answer, supporting text not sent" if sent is False else "could not check"
+    assert label in page
+
+
+def test_a_stopped_run_has_no_headline(report: ModuleType) -> None:
+    page = html_of(report, asked("a"), mode="full", stopped_early="the proxy cannot be reached")
+    assert "No headline: the run stopped early" in page
+    assert "that passed their check questions" not in page and "files passed" not in page
+    # The rows themselves are still shown.
+    assert "✓ matches" in page
+
+
+def test_a_full_report_names_both_models_and_shows_the_answers(report: ModuleType) -> None:
+    verdict = {"equivalent": None, "reason": "judge_error"}
+    page = html_of(
+        report,
+        asked("a", unchanged=True, judge=verdict, actual_input_tokens=1234, output_tokens=56),
+        asked("b", match=None, answer="", answer_note="empty answer"),
+        mode="full",
+        model="claude-answers-1",
+        judge_model="claude-judges-2",
+        paid_calls={"answers": 2, "judge": 1},
+    )
+    flat = " ".join(page.split())
+    for text in (
+        "answers by claude-answers-1",
+        "judged by claude-judges-2",
+        "paid calls sent: 2 answers, 1 judge",
+        "unchanged: original sent",
+        "<strong>?</strong>",
+        "billed in 1,234",
+        "out 56",
+        "no usable answer",
+        "empty answer",
+        "Only one or two questions were asked per file",
+    ):
+        assert text in flat
+    assert "No question was answered" not in flat
+
+
+def test_a_count_report_has_no_quality_section(report: ModuleType) -> None:
+    page = html_of(report, result("a"))
+    assert "Answer quality" not in page and "check questions" not in page
+
+
 # --- charts and tables ----------------------------------------------------------------------
 
 
@@ -267,6 +403,28 @@ def test_no_text_from_the_results_becomes_part_of_the_page(report: ModuleType) -
     assert "default-src 'none'" in page
 
 
+def test_no_model_reply_becomes_part_of_the_page(report: ModuleType) -> None:
+    page = html_of(
+        report,
+        asked(
+            "a",
+            answer=HOSTILE,
+            question=HOSTILE,
+            expected=HOSTILE,
+            answer_note=HOSTILE,
+            judge={"equivalent": True, "reason": HOSTILE},
+            judge_note=HOSTILE,
+            judge_request_id=HOSTILE,
+        ),
+        mode="full",
+        judge_model=HOSTILE,
+    )
+    assert "<script" not in page and 'href="javascript' not in page
+    # The row's own request is linked from both tables; the hostile judge id is not a link.
+    assert re.findall(r'href="([^"]*)"', page) == [f"http://127.0.0.1:8000/_debug/{REQUEST_ID}"] * 2
+    assert "judge request" not in page
+
+
 @pytest.mark.parametrize(
     "request_id",
     ["../../x", "javascript:alert(1)", "https://example.com/", f"{REQUEST_ID}/..", ""],
@@ -332,9 +490,18 @@ def test_broken_text_does_not_stop_the_report(report: ModuleType, tmp_path: Path
         {"results": []},
         document(result("a", before="1000")),
         document(result("a", level="<b>")),
-        document(result("a"), mode="full"),
+        document(result("a"), mode="paid"),
+        document(result("a", expected_match="yes"), mode="full"),
+        document(result("a", judge={"equivalent": "false"}), mode="full"),
     ],
-    ids=["missing fields", "count as text", "unknown level", "full mode"],
+    ids=[
+        "missing fields",
+        "count as text",
+        "unknown level",
+        "unknown mode",
+        "match as text",
+        "verdict as text",
+    ],
 )
 def test_an_unusable_file_is_refused(
     report: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], content: dict

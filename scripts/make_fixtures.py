@@ -313,19 +313,36 @@ FILES = {
 # --- the benchmark cases ------------------------------------------------------------------
 
 
-def _file_case(case_id: str, filename: str, question: str, expected: str) -> dict[str, str]:
+def _file_case(
+    case_id: str, filename: str, question: str, expected: str, also: tuple[str, ...] = ()
+) -> dict:
+    """`also` lists other ways to write the right answer. Full mode accepts nothing else."""
     kind = "pdf" if filename.endswith(".pdf") else "image"
     path = f"fixtures/generated/{filename}"
-    return {"id": case_id, "kind": kind, "path": path, "question": question, "expected": expected}
+    question = f"{question} {ONLY_THE_VALUE}"
+    case = {"id": case_id, "kind": kind, "path": path, "question": question, "expected": expected}
+    return {**case, "accept": list(also)} if also else case
 
 
-def _web_case(case_id: str, url: str, question: str, expected: str) -> dict[str, str]:
-    return {"id": case_id, "kind": "web", "url": url, "question": question, "expected": expected}
+def _web_case(
+    case_id: str, url: str, question: str, expected: str, also: tuple[str, ...], evidence: str
+) -> dict:
+    """`evidence` must be in the page text that was sent, or a right answer does not pass."""
+    question = f"{question} {ONLY_THE_VALUE}"
+    case = {"id": case_id, "kind": "web", "url": url, "question": question, "expected": expected}
+    return {**case, "accept": list(also), "evidence": evidence}
 
+
+# The whole answer is compared, so ask for nothing around it.
+ONLY_THE_VALUE = "Answer with only the value, nothing else."
 
 CASES = [
     _file_case(
-        "large_photo", "large_photo.jpg", "What is the invoice total shown in the image?", "4,250"
+        "large_photo",
+        "large_photo.jpg",
+        "What is the invoice total shown in the image?",
+        "4,250",
+        ("4,250 EUR", "EUR 4,250", "€4,250", "4,250 €", "4,250 euros", "4,250.00 EUR", "4,250.00"),
     ),
     _file_case(
         "screenshot_borders",
@@ -334,35 +351,84 @@ CASES = [
         "SHIPPED",
     ),
     _file_case("text_only", "text_only.pdf", "What is the project codename?", "BLUE HERON"),
-    _file_case("mixed_table", "mixed.pdf", "How many units of Widget B are listed?", "340"),
+    _file_case(
+        "mixed_table",
+        "mixed.pdf",
+        "How many units of Widget B are listed?",
+        "340",
+        ("340 units",),
+    ),
     _file_case(
         "mixed_chart",
         "mixed.pdf",
-        "Which quarter has the highest bar in the chart on page 2?",
-        "Q4",
+        "What number is shown above the Q3 bar in the chart on page 2?",
+        "95",
     ),
-    _file_case("two_column", "two_column.pdf", "What is the annual budget?", "1.8 million"),
     _file_case(
-        "complex_table", "complex_table.pdf", "What is the 2025 value for Region North?", "7,412"
+        "two_column",
+        "two_column.pdf",
+        "What is the annual budget?",
+        "1.8 million",
+        (
+            "1.8 million dollars",
+            "$1.8 million",
+            "$1.8 million dollars",
+            "$1.8M",
+            "1.8M",
+            "$1,800,000",
+            "1,800,000",
+            "1,800,000 dollars",
+            "USD 1.8 million",
+            "1.8 million USD",
+        ),
+    ),
+    _file_case(
+        "complex_table",
+        "complex_table.pdf",
+        "What is the 2025 value for Region North?",
+        "7,412",
+        ("7,412 kEUR", "kEUR 7,412"),
+    ),
+    _file_case(
+        "complex_table_islands",
+        "complex_table.pdf",
+        "What is the 2026 forecast for Region Islands?",
+        "3,278",
+        ("3,278 kEUR", "kEUR 3,278"),
     ),
     _file_case("scanned", "scanned.pdf", "What is the contract number?", "KX-55821"),
+    # The web questions ask for details of these pages, not common knowledge. A model may
+    # still know them from training, and a page can change.
     _web_case(
         "web_python_wiki",
         "https://en.wikipedia.org/wiki/Python_(programming_language)",
-        "Who designed Python according to this page?",
-        "Guido van Rossum",
+        "According to this page, by how many times did Google's Unladen Swallow project aim "
+        "to speed up the Python interpreter?",
+        "five",
+        ("5", "five-fold", "fivefold", "5-fold", "5x", "5×", "five times", "5 times"),
+        # Cut off at aggressive when this was chosen. Kept on purpose: it shows the loss.
+        "speed up the Python interpreter five-fold",
     ),
     _web_case(
         "web_python_tutorial",
         "https://docs.python.org/3/tutorial/introduction.html",
-        "Which character starts a comment in Python according to this page?",
-        "#",
+        "In this page's example where rgba = rgb, what string is appended to rgba?",
+        "Alph",
+        ('"Alph"', "'Alph'"),
+        'rgba.append("Alph")',
     ),
     _web_case(
         "web_mdn_img",
         "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/img",
-        "Which attribute provides alternative text for an image?",
-        "alt",
+        "In this page's example that uses both srcset and sizes, what is the image's alt text?",
+        "The time is 12:45.",
+        (
+            '"The time is 12:45."',
+            '"The time is 12:45"',
+            "'The time is 12:45.'",
+            "'The time is 12:45'",
+        ),
+        'alt="The time is 12:45."',
     ),
 ]
 
@@ -372,11 +438,11 @@ _MANIFEST_NOTE = (
 )
 
 
-def manifest_text(cases: list[dict[str, str]]) -> str:
+def manifest_text(cases: list[dict]) -> str:
     blocks = []
     for case in cases:
-        # A JSON string is also a valid TOML string, quotes and escapes included.
-        lines = [f"{key} = {json.dumps(value)}" for key, value in case.items()]
+        # A JSON string (or list of strings) is also valid TOML, quotes and escapes included.
+        lines = [f"{key} = {json.dumps(value, ensure_ascii=False)}" for key, value in case.items()]
         blocks.append("\n".join(["[[case]]", *lines]))
     return _MANIFEST_NOTE + "\n" + "\n\n".join(blocks) + "\n"
 
