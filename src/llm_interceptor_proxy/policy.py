@@ -83,6 +83,7 @@ class PdfRules(_Frozen):
     time_limit_s: float = Field(default=120, gt=0, allow_inf_nan=False)  # running time per PDF
     min_text_coverage: float = 0.90
     two_column_detection: bool = True
+    row_order_check: bool = True  # keep the original if page text splits a row apart
     vector_object_threshold: int = 200
     figure_min_area_ratio: float = 0.02
     max_figures_per_page: int = 4

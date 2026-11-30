@@ -10,15 +10,16 @@ JS analogy: pure functions that take a file and return a typed report, then the 
 import io
 import re
 import threading
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from functools import cache
+from itertools import pairwise
 from typing import Any, Literal
 
 import pdfplumber
 from markitdown import MarkItDown, StreamInfo
 from pdfplumber.page import Page
-from pdfplumber.utils.clustering import cluster_list
+from pdfplumber.utils.clustering import cluster_list, cluster_objects
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
@@ -40,6 +41,11 @@ _SCANNED_MAX_ALNUM = 20
 _MIN_OBJECTS_FOR_CONTENT = 5
 _MIN_FIGURE_SIDE = 20  # in points: 72 points are one inch
 _MIN_WORDS_FOR_COLUMNS = 40
+# For the row-order check. Words whose tops are this close, in points, are on one visual row.
+_SAME_ROW_POINTS = 3
+# A space wider than this many times the text's height separates two pieces of a row.
+_PIECE_GAP_HEIGHTS = 1
+_MAX_PAGES_IN_REASON = 5
 # The distance within which table finding treats two lines as one (pdfplumber's default).
 _SNAP_POINTS = 3
 
@@ -75,6 +81,9 @@ class PageFeatures:
     image_area_ratio: float
     vector_objects: int
     two_column: bool
+    # Rows the page text splits apart. None: not checked, because the check is off or this
+    # page's text is not sent.
+    split_rows: int | None = None
 
 
 @dataclass
@@ -86,6 +95,7 @@ class _Page:
     skipped_search: str | None  # why tables were not searched for
     header_lines: list[str] = field(default_factory=list)  # normalized, one per line found
     footer_lines: list[str] = field(default_factory=list)
+    rows: list[list[str]] = field(default_factory=list)  # see visual_rows
 
 
 @dataclass
@@ -105,6 +115,8 @@ class PdfAnalysis:
     skip_reason: str | None  # set when the whole document is left alone without analysis
     pages: list[PageDecision] = field(default_factory=list)
     ignored_forced_pages: list[int] = field(default_factory=list)
+    # Set when the pages were analyzed, but the original must be sent all the same.
+    keep_reason: str | None = None
 
 
 def _alnum(text: str) -> int:
@@ -122,9 +134,9 @@ def _zones(item: dict[str, Any], page: Page, zone: float) -> tuple[bool, bool]:
     return in_header, in_footer
 
 
-def is_two_column(page: Page, zone: float) -> bool:
+def is_two_column(page: Page, words: list[dict[str, Any]], zone: float) -> bool:
     """Is there a nearly empty vertical strip near the middle, with text on both sides (7.2.3)?"""
-    words = [word for word in page.extract_words() if not any(_zones(word, page, zone))]
+    words = [word for word in words if not any(_zones(word, page, zone))]
     if len(words) < _MIN_WORDS_FOR_COLUMNS:
         return False
     left_edge = page.bbox[0]
@@ -140,6 +152,70 @@ def is_two_column(page: Page, zone: float) -> bool:
         if left >= 0.3 * len(words) and right >= 0.3 * len(words):
             return True
     return False
+
+
+# --- the row-order check ------------------------------------------------------------------
+# Not in the spec. The text extractor can write one column of a table in full and then the
+# next, which separates every label from its value. The coverage check cannot see this,
+# because no letter is missing. So the rows as drawn are compared with the page text.
+
+
+def visual_rows(page: Page, words: list[dict[str, Any]], zone: float) -> list[list[str]]:
+    """The rows a reader sees outside the header and footer areas, each cut into the pieces
+    that wide spaces separate."""
+    words = [word for word in words if not any(_zones(word, page, zone))]
+    rows = []
+    for row in cluster_objects(words, "top", _SAME_ROW_POINTS):
+        row = sorted(row, key=lambda word: word["x0"])
+        pieces = [[row[0]["text"]]]
+        for before, word in pairwise(row):
+            if word["x0"] - before["x1"] > _PIECE_GAP_HEIGHTS * (word["bottom"] - word["top"]):
+                pieces.append([])
+            pieces[-1].append(word["text"])
+        rows.append([" ".join(piece) for piece in pieces])
+    return rows
+
+
+def _letters_and_digits(text: str) -> str:
+    """So that spacing, capitals and Markdown marks make no difference."""
+    return "".join(character for character in text.casefold() if character.isalnum())
+
+
+def count_split_rows(rows: list[list[str]], markdown: str) -> int:
+    """How many rows have two neighbouring pieces that the page text does not keep together.
+
+    Two pieces are together if one line holds both, in order. They are also together if a
+    line ENDS with the first and the whole next line is the second, as with a date and the
+    heading beside it. Anything looser would accept a value next to the wrong label.
+    This is a warning sign only: it cannot prove that the text reads correctly.
+    """
+    lines = [key for line in markdown.splitlines() if (key := _letters_and_digits(line))]
+    lines_before: defaultdict[str, list[str]] = defaultdict(list)  # by the line that follows
+    for earlier, later in pairwise(lines):
+        lines_before[later].append(earlier)
+
+    def together(first: str, second: str) -> bool:
+        if any(line.endswith(first) for line in lines_before.get(second, [])):
+            return True
+        for line in lines:
+            at = line.find(first)
+            if at >= 0 and line.find(second, at + len(first)) >= 0:
+                return True
+        return False
+
+    split = 0
+    for row in rows:
+        keys = [key for piece in row if (key := _letters_and_digits(piece))]
+        split += not all(together(first, second) for first, second in pairwise(keys))
+    return split
+
+
+def _split_rows_reason(numbers: list[int]) -> str:
+    shown = ", ".join(map(str, numbers[:_MAX_PAGES_IN_REASON]))
+    more = len(numbers) - _MAX_PAGES_IN_REASON
+    if more > 0:
+        shown += f" and {more} more"
+    return f"extracted text splits rows apart on page(s) {shown}, so the original is kept"
 
 
 def _line_grid(page: Page) -> tuple[int, int]:
@@ -237,6 +313,7 @@ def _read_page(page: Page, markdown: str, rules: PdfRules) -> _Page:
         for item in [*page.curves, *page.rects, *page.lines]
     )
     boxes = _image_boxes(page)
+    words = page.extract_words()  # used by both the column check and the row-order check
     markdown_alnum = _alnum(markdown)
     features = PageFeatures(
         alnum=alnum,
@@ -247,10 +324,13 @@ def _read_page(page: Page, markdown: str, rules: PdfRules) -> _Page:
         figures=len(_figure_boxes(page, rules)),
         image_area_ratio=sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes) / area,
         vector_objects=vector_objects,
-        two_column=rules.two_column_detection and is_two_column(page, rules.header_footer_zone),
+        two_column=rules.two_column_detection
+        and is_two_column(page, words, rules.header_footer_zone),
     )
 
     found = _Page(features=features, markdown=markdown, skipped_search=skipped_search)
+    if rules.row_order_check:
+        found.rows = visual_rows(page, words, rules.header_footer_zone)
     for line in page.extract_text_lines():
         in_header, in_footer = _zones(line, page, rules.header_footer_zone)
         if in_header:
@@ -478,6 +558,9 @@ def analyze_pdf(
         if page_class == "FORCED_IMAGE" and mode == "text-only":
             reason += "; forcing is ignored in text-only mode"
         markdown, removed = _remove_repeated(page, repeated)
+        # Only text that would be sent is checked, after the repeated lines are gone.
+        if rules.row_order_check and _plan(page_class, number, mode, strategy).markdown:
+            page.features.split_rows = count_split_rows(page.rows, markdown)
         analysis.pages.append(
             PageDecision(
                 page=number,
@@ -489,6 +572,9 @@ def analyze_pdf(
                 markdown=markdown,
             )
         )
+    split = [decision.page for decision in analysis.pages if decision.features.split_rows]
+    if split:
+        analysis.keep_reason = _split_rows_reason(split)
     return analysis
 
 

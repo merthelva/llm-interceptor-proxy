@@ -100,6 +100,7 @@ def test_text_only_pdf_becomes_one_text_block(
     assert decision["after"]["est_tokens"] < decision["before"]["est_tokens"] / 2
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_mixed_pdf_keeps_pages_in_order(
     client: TestClient, fake: respx.MockRouter, tmp_path: Path, fixtures_dir: Path
 ) -> None:
@@ -137,6 +138,7 @@ def test_mixed_pdf_keeps_pages_in_order(
     assert artifacts[4] == ["optimized/m0.b0/page-005.md", "optimized/m0.b0/page-005.jpg"]
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_text_only_mode_sends_no_images_and_says_what_is_missing(
     client: TestClient, fake: respx.MockRouter, fixtures_dir: Path
 ) -> None:
@@ -186,8 +188,15 @@ def test_complex_page_strategy(
 
 @pytest.mark.parametrize("name", ["two_column.pdf", "complex_table.pdf"])
 def test_no_estimated_gain_keeps_the_original(
-    client: TestClient, fake: respx.MockRouter, tmp_path: Path, fixtures_dir: Path, name: str
+    client: TestClient,
+    fake: respx.MockRouter,
+    tmp_path: Path,
+    fixtures_dir: Path,
+    name: str,
+    request: pytest.FixtureRequest,
 ) -> None:
+    if name == "two_column.pdf":  # otherwise the row-order check keeps it first
+        request.getfixturevalue("row_check_off")
     block = fixture(fixtures_dir, name, cache_control={"type": "ephemeral"})
     assert sent(client, fake, block) == [block, QUESTION]
     [decision] = decisions(tmp_path)
@@ -439,6 +448,7 @@ def test_a_trimmed_page_is_not_drawn_larger_than_the_cap(drawn: list) -> None:
     assert max(drawn[0]) <= 4001
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_only_one_page_is_drawn_at_a_time(
     client: TestClient,
     fake: respx.MockRouter,
@@ -463,6 +473,7 @@ def test_only_one_page_is_drawn_at_a_time(
 
 
 @pytest.mark.parametrize("failing_draw", [1, 2])
+@pytest.mark.usefixtures("row_check_off")
 def test_a_page_that_cannot_be_drawn_keeps_the_whole_pdf(
     client: TestClient,
     fake: respx.MockRouter,
@@ -604,6 +615,7 @@ def labelled(label: str) -> dict:
     return {"type": "text", "text": label}
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_every_attachment_lands_in_its_own_place(
     client: TestClient, fake: respx.MockRouter, tmp_path: Path, fixtures_dir: Path
 ) -> None:
@@ -665,6 +677,7 @@ def saved_names(blocks: list[dict]) -> list[dict]:
     return found
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_the_saved_request_points_at_the_right_files(
     client: TestClient, fake: respx.MockRouter, tmp_path: Path, fixtures_dir: Path
 ) -> None:
@@ -685,6 +698,7 @@ def test_the_saved_request_points_at_the_right_files(
     assert checked == 4  # two new pictures, the kept PDF and the kept image
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_files_are_not_needed_to_replace_a_pdf(
     client: TestClient, fake: respx.MockRouter, tmp_path: Path, fixtures_dir: Path
 ) -> None:
@@ -700,6 +714,7 @@ def test_files_are_not_needed_to_replace_a_pdf(
 # --- counting and the modes that change nothing --------------------------------------------
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_before_counts_the_pdf_and_after_counts_the_replacement(
     client: TestClient, fake: respx.MockRouter, fixtures_dir: Path
 ) -> None:
@@ -745,6 +760,7 @@ def viewed(client: TestClient, *blocks: dict) -> tuple[str, str]:
     return request_id, client.get(f"/_debug/{request_id}").text
 
 
+@pytest.mark.usefixtures("row_check_off")
 def test_viewer_shows_what_replaced_the_pdf(
     client: TestClient, fake: respx.MockRouter, fixtures_dir: Path
 ) -> None:

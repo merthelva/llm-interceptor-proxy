@@ -11,6 +11,7 @@ JS analogy: integration tests with a mocked `fetch` layer and a mocked vendor AP
 # reads as defining the name twice.
 # ruff: noqa: F811
 
+import base64
 import io
 import json
 import random
@@ -613,6 +614,32 @@ def test_a_linked_pdf_that_gains_nothing_is_added_to_both_as_it_is(
         1,
         1,
     ]
+
+
+def test_a_linked_pdf_with_split_rows_is_added_to_both_as_it_is(
+    client: TestClient, fake: respx.MockRouter, site: dict, in_process: None, tmp_path: Path
+) -> None:
+    def label_and_value(canvas) -> None:
+        for line in range(12):
+            canvas.drawString(72, 700 - line * 20, f"label {line}")
+            canvas.drawString(430, 700 - line * 20, f"value {line}")
+
+    data = build(label_and_value)
+    site[URL] = ("application/pdf", data)
+
+    send(client, request())
+
+    sent_blocks = [block for block in forwarded(fake) if block["type"] == "document"]
+    assert [base64.b64decode(block["source"]["data"]) for block in sent_blocks] == [data]
+    assert [call.request.content.count(b'"application/pdf"') for call in fake["count"].calls] == [
+        1,
+        1,
+    ]
+    pdf_row = records(tmp_path)[-1]["decisions"][1]
+    assert (pdf_row["action"], pdf_row["reason"]) == (
+        "passthrough",
+        "extracted text splits rows apart on page(s) 1, so the original is kept",
+    )
 
 
 def test_a_damaged_linked_pdf_is_left_out(

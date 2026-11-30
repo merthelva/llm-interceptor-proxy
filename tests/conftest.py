@@ -32,6 +32,18 @@ def in_process(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def row_check_off(client: TestClient) -> None:
+    """For tests of something else that need `mixed.pdf` or `two_column.pdf` to go through.
+
+    With the row-order check on, both are kept as they are. `tests/test_row_order.py` tests
+    that. Only the PDF settings differ from the ones the test app starts with.
+    """
+    state = client.app.state  # type: ignore[attr-defined]
+    rules = state.config.pdf.model_copy(update={"row_order_check": False})
+    state.config = state.config.model_copy(update={"pdf": rules})
+
+
+@pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
     # Run in an empty folder, so logs and debug files never land in the project. There is no
     # optimizer.toml there, so the app uses its built-in defaults.

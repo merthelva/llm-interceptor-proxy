@@ -243,6 +243,12 @@ async def _optimize_pdf(
         }
         files = list(texts)
 
+        if analysis.keep_reason:  # the page details and texts are kept, to be looked at
+            outputs.texts.update(texts)
+            return decision(
+                "passthrough", analysis.keep_reason, analysis.page_count, details, files
+            )
+
         # Checked before drawing: there is no point making pictures that cannot be sent.
         limit = adapter.image_limit_reason(body, count_new_images(analysis, mode, strategy))
         if limit:

@@ -44,6 +44,8 @@ table_search_max_grid = 5000
 time_limit_s = 120
 min_text_coverage = 0.90
 two_column_detection = true
+# Keep the original PDF if text that would be sent splits a row apart (a label from its value).
+row_order_check = true
 vector_object_threshold = 200
 figure_min_area_ratio = 0.02
 max_figures_per_page = 4

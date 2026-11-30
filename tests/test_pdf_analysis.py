@@ -491,6 +491,7 @@ def analyzed(monkeypatch: pytest.MonkeyPatch, in_process: None) -> list[int]:
     return calls
 
 
+@pytest.mark.usefixtures("row_check_off")
 @pytest.mark.parametrize("level", ["balanced", "aggressive"])
 def test_every_page_decision_is_recorded(
     client: TestClient, fake: respx.MockRouter, tmp_path: Path, fixtures_dir: Path, level: str
