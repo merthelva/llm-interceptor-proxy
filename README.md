@@ -1,8 +1,581 @@
 # llm-interceptor-proxy
 
-A local HTTP proxy that sits between a client app and the Anthropic Claude API. It accepts the same
-`POST /v1/messages` request a client would send to Anthropic, reduces the input tokens used by
-attachments (images, PDFs, fetched web pages), forwards the optimized request, and returns the answer
-unchanged. It aims to prove the gain with before/after token counts and an answer-quality check.
+A small server that runs on your computer, between your app and the Anthropic Claude API. Your
+app sends the usual `POST /v1/messages` request to it. It tries to reduce the input tokens used
+by images, PDFs and (if you ask) web pages, sends the smaller request to Anthropic, and returns
+Anthropic's answer unchanged.
 
-> Status: early development. Only the project skeleton exists so far.
+**Why:** large attachments cost many input tokens. This project measures how many can be saved,
+and checks a set of sample questions to see whether the answers can still be found.
+
+> **Read this before you rely on it**
+>
+> - It **measures savings and checks sample answers. It does not prove that answer quality is
+>   kept.** Changing an attachment can lose information. Check your own files.
+> - It is for **local use only**. It has **no login**: anyone who can reach it can spend money
+>   with your API key. Do not expose it to a network, and do not deploy it.
+> - Logs, debug files and reports **can contain your content**. They stay on your computer until
+>   you delete them.
+> - **Free token counts also send your content to Anthropic.** Use content you may share.
+> - Savings are in **tokens**, not money.
+
+## Contents
+
+- [Quick setup](#quick-setup)
+- [Sending requests](#sending-requests)
+- [Security and privacy](#security-and-privacy)
+- [HTTP interface](#http-interface)
+- [What happens to attachments](#what-happens-to-attachments)
+- [Settings: optimizer.toml](#settings-optimizertoml)
+- [Manual test cheat sheet](#manual-test-cheat-sheet)
+- [Benchmark](#benchmark)
+- [A full test with your own files](#a-full-test-with-your-own-files)
+- [Findings](#findings)
+- [Limitations](#limitations)
+- [Troubleshooting](#troubleshooting)
+- [Roadmap](#roadmap-mvp-2)
+- [License](#license)
+
+## Quick setup
+
+Setup has been used on **macOS 14 on Apple Silicon only**. Linux and Windows are untested.
+
+**You need:** Git, [uv](https://docs.astral.sh/uv/) (the project was built with uv 0.13.0),
+`make` (part of Apple's Command Line Tools) and an Anthropic API key. You do not need to
+install Python yourself: uv uses its own copy, in the version named in `.python-version`.
+
+1. In the project folder, install the dependencies:
+
+   ```sh
+   uv sync
+   ```
+
+2. Create your secrets file, then put your key in it with a text editor:
+
+   ```sh
+   cp .env.example .env
+   ```
+
+   The line to fill in is `PROXY_ANTHROPIC_KEY`. An environment variable with the same name
+   takes priority over the file. Git ignores `.env`. **Never commit or share your key.**
+
+3. Make the sample files and run the checks (no real API calls; allow a few minutes):
+
+   ```sh
+   make fixtures
+   make check
+   ```
+
+4. Start the proxy, and leave it running:
+
+   ```sh
+   make dev
+   ```
+
+5. In a second terminal, in the same folder, try a **free** request. It counts the tokens
+   before and after, and does not ask the model anything:
+
+   ```sh
+   uv run python scripts/send.py "What is the invoice total?" \
+     --image fixtures/generated/large_photo.jpg --count-only
+   ```
+
+   You should see `tokens_before`, `tokens_after`, `saved_pct` and a `debug_url`. Open that
+   address in a browser to see what was changed.
+
+Run every command from the project folder. The proxy writes `logs/` and `debug/` into the
+folder it is started from, and the scripts look for them there.
+
+## Sending requests
+
+In your own app, change only the base URL to `http://127.0.0.1:8000`. The proxy replaces the
+API key your app sends with yours, so your app can send any placeholder. It never changes the
+model your request asks for.
+
+**Commands marked PAID make a real, billed API call.**
+
+```sh
+# Free: counts only
+uv run python scripts/send.py "Summarize this." --pdf fixtures/generated/text_only.pdf --count-only
+
+# PAID: one real answer
+uv run python scripts/send.py "What is the project codename?" --pdf fixtures/generated/text_only.pdf
+
+# PAID: one real answer through Anthropic's Python library
+uv run python scripts/sdk_client.py
+```
+
+`uv run python scripts/send.py --help` lists every option, including `--level`, `--pdf-mode`,
+`--web`, `--stream`, `--model` and `--max-tokens` (default 4096; thinking counts toward it).
+The scripts default to `claude-haiku-5-5`.
+
+### From JavaScript (PAID)
+
+**This example has not been run against the proxy.** Only its syntax has been checked.
+
+In a temporary folder outside this project, run `npm i @anthropic-ai/sdk`, save this as
+`hello.mjs`, and run `node hello.mjs` while the proxy is running:
+
+```js
+import Anthropic from "@anthropic-ai/sdk";
+
+const client = new Anthropic({
+  baseURL: "http://127.0.0.1:8000",
+  apiKey: "dummy", // the proxy uses its own key
+  maxRetries: 0, // never repeat a paid call by itself
+});
+
+const reply = await client.messages.create({
+  model: "claude-haiku-5-5",
+  max_tokens: 4096,
+  messages: [{ role: "user", content: "Say hello in one word." }],
+});
+
+// A reply can start with a block that is not text, so pick the text blocks.
+console.log(reply.content.filter((b) => b.type === "text").map((b) => b.text).join(""));
+```
+
+## Security and privacy
+
+- **No login.** Every program that can reach the port can use your key. This includes other
+  programs on your computer.
+- `make dev` listens on `127.0.0.1` only. Keep it that way. Every route also requires a local
+  `Host` name, and `POST /v1/messages` requires `Content-Type: application/json`. These block
+  some attacks from web pages in your browser. **They are not a login**: a program can send any
+  `Host` it likes.
+- `logs/requests.jsonl` has one line per accepted request: counts, decisions, reasons and tags.
+  Reasons and addresses can reveal something about your content.
+- `debug/<request-id>/` holds **originals and optimized content**. Turn it off with
+  `debug_artifacts = false`. Nothing deletes old logs, debug files or reports for you.
+- `reports/` can hold questions, expected answers and model replies.
+- Git ignores `.env`, `logs/`, `debug/`, `reports/`, `screenshots/`, `fixtures/generated/` and
+  `my_cases/`. It does **not** ignore files you put elsewhere.
+- Changing `upstream_base_url` sends your key and your content to that address.
+- In web mode, downloaded pages are untrusted. The proxy only connects to public addresses and
+  does not use cookies or your system proxy. Wrapping the page text does **not** stop a page
+  from containing misleading instructions to the model.
+
+## HTTP interface
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/health` | `{"status":"ok","version":"0.1.0"}` |
+| POST | `/v1/messages` | Optimize, count, and forward to Anthropic |
+| GET | `/_debug` | List of requests |
+| GET | `/_debug/{request_id}` | Details of one request |
+| GET | `/_debug/files/{request_id}/{path}` | One saved debug file |
+
+Every other path or method returns 404.
+
+### Request headers
+
+All are optional. Their names ignore capitals, and the proxy removes them before forwarding.
+
+| Header | Values | Effect |
+|---|---|---|
+| `X-Optimize-Level` | `off`, `balanced`, `aggressive` | Default: `balanced`. `off` forwards your content unchanged (still counted and logged). |
+| `X-PDF-Mode` | `passthrough`, `hybrid`, `text-only` | Overrides the level's PDF mode. |
+| `X-PDF-Complex-Strategy` | `image-only`, `image+text` | How complex PDF pages are sent. |
+| `X-PDF-Force-Image-Pages` | such as `3,7-9` | In `hybrid`, send these pages as pictures. Applies to every PDF in the request. |
+| `X-Optimize-Web` | `true`, `false` | Download links in your last message. Default: `false`. |
+| `X-Proxy-Count-Only` | `true`, `false` | **Free:** process and count, but do not ask the model. |
+| `X-Proxy-Count-Simple` | `true`, `false` | Also count each web page as plain whole-page Markdown. Only with count-only. |
+| `X-Proxy-Tag` | up to 64 characters | A label stored in the log. |
+
+An invalid value returns HTTP 400 and names the header.
+
+### Responses
+
+Accepted `/v1/messages` requests get these headers: `X-Proxy-Request-Id`,
+`X-Proxy-Tokens-Before`, `X-Proxy-Tokens-After`, `X-Proxy-Saved-Pct` and `X-Proxy-Debug-Url`.
+A value that is not available is `unknown`. Requests rejected for a bad header or body get
+none of these.
+
+A count-only request returns JSON with `proxy_count_only`, `request_id`, `tokens_before`,
+`tokens_after`, `tokens_before_estimated`, `saved_tokens`, `saved_pct` and `debug_url`. If the
+"before" count fails, the number shown is a rough estimate, marked as such, and no saving is
+calculated. With `X-Proxy-Count-Simple` it also returns `tokens_simple` and
+`tokens_simple_note`.
+
+Streaming (`"stream": true`) is passed through as it arrives. Anthropic's error replies are
+passed through, as are the `retry-after` and `x-should-retry` headers. If Anthropic cannot be
+reached, the proxy returns 502.
+
+## What happens to attachments
+
+Only attachments sent as **base64 data** are optimized, including those inside tool results.
+Images and PDFs given by URL or file id are left alone. If an optimizer fails, the request
+still goes ahead; where there is an original, it is kept, and the reason is recorded.
+
+| | `balanced` | `aggressive` |
+|---|---|---|
+| Image: longest side / image tokens | up to 1568 / 1568 | up to 1024 / 1024 |
+| PDF complex page | picture **and** text | picture only |
+| Web page text, about | 20,000 tokens | 8,000 tokens |
+| Web pictures per page | up to 2 | none |
+
+These are defaults; see [Settings](#settings-optimizertoml).
+
+### Images
+
+Plain borders are cropped, large images are shrunk and metadata is removed. The original is
+kept if that gains nothing. Images are also left alone when the request uses computer-use or
+browser tools, or asks for an error on oversized images.
+
+### PDFs
+
+In `hybrid` mode each page is classed, then sent as text, text with cut-out figures, or a
+picture of the page. Repeated headers and footers and blank pages are removed. There is no OCR:
+a scanned page is sent as a picture.
+
+`text-only` mode sends no pictures. **It drops content:** a scanned page becomes a short note,
+and figures are marked as omitted.
+
+**The whole original PDF is kept** when:
+
+- it is encrypted, has no pages or too many pages, or cannot be processed;
+- any page has an annotation other than a link or pop-up (such as a form field or note),
+  because its text could be lost;
+- the **row-order check** finds a row split apart (below);
+- the new pictures would break the API's image limits;
+- the estimate shows no saving; or
+- processing takes too long.
+
+On pages sent as text only, pictures under 2% of the page and drawings made of fewer than 200
+shapes are **not sent**.
+
+#### The row-order check
+
+The text extractor can write one column of a table in full and then the next, which separates
+every label from its value. All the words are still there, so a check that counts them misses
+it. For pages whose text would be sent, the proxy compares the rows as drawn with the text. A
+row passes if one line keeps its parts in order, or if a line ends with one part and the whole
+next line is the next. Otherwise the whole PDF is kept.
+
+It is a **warning sign, not a repair**:
+
+- **False alarms** (the text was fine, but the PDF is kept): found on generated pages with a
+  label above its value, address blocks, side-by-side lists, bulleted or numbered lists and
+  sidebars.
+- **Misses** (a problem it does not see): a vertically centred value beside several lines, parts
+  that are 5 points out of level, and tables in the header or footer area. A second copy of the
+  same words elsewhere on a page can also hide a split.
+- Its effect on model answers has not been tested. On a small private set of 7 real PDFs it
+  flagged nothing, so it has shown no catch on real files.
+
+### Web pages
+
+With `X-Optimize-Web: true`, the proxy downloads up to 3 links found in your **last** message,
+extracts the main text, and adds it to that message. A link to a PDF goes through the PDF steps.
+Long text is cut and marked. In `balanced`, up to 2 pictures per page are added; very small
+ones are skipped. A page that cannot be fetched adds nothing, with a recorded reason. The
+server-side `web_fetch` tool is not affected: it runs at Anthropic.
+
+## Settings: optimizer.toml
+
+**Restart the proxy after changing this file.** Priority: request header, then this file, then
+built-in defaults. A misspelled setting stops the proxy from starting.
+
+| Section and setting | Meaning |
+|---|---|
+| `[general] default_level` | Level when no header is sent |
+| `[general] count_tokens` | Count before and after. With `false` there are no counts, and the benchmark cannot measure. |
+| `[general] debug_artifacts` | Save debug files |
+| `[general] upstream_base_url` | Where requests go. See [Security](#security-and-privacy). |
+| `[general] default_anthropic_version` | API version used when your app sends none |
+| `[levels.<level>.image]` `max_long_edge`, `max_tokens` | Largest side in pixels, and image tokens |
+| `[levels.<level>.image]` `jpeg_quality`, `crop_borders` | Picture quality; crop plain borders |
+| `[levels.<level>.pdf]` `mode`, `complex_page_strategy` | Same values as the headers |
+| `[levels.<level>.web]` `max_urls`, `max_page_tokens`, `max_images` | Links per message; text kept per page; pictures per page |
+| `[pdf] force_image_pages` | Page numbers always sent as pictures |
+| `[pdf] table_validation`, `table_max_none_ratio`, `table_max_empty_ratio` | Whether tables are checked, and how many missing or empty cells make a page complex |
+| `[pdf] table_search_max_grid` | Skip table search on pages with very many lines (treated as complex) |
+| `[pdf] time_limit_s` | Processing time per PDF |
+| `[pdf] min_text_coverage` | A page is complex if the extracted text keeps less than this share of letters and digits |
+| `[pdf] two_column_detection` | Treat pages that look two-column as complex |
+| `[pdf] row_order_check` | Keep the original if page text splits a row apart |
+| `[pdf] vector_object_threshold` | Drawn shapes that make a page complex |
+| `[pdf] figure_min_area_ratio`, `max_figures_per_page`, `figure_render_dpi` | Which pictures count as figures; how many make a page complex; sharpness of cut-outs |
+| `[pdf] header_footer_zone`, `header_footer_min_page_ratio` | Size of the top and bottom areas; how often a line must repeat to be removed |
+| `[pdf] blank_max_alnum` | A page with fewer letters and digits, and no real content, is blank |
+| `[web] fetch_timeout_s`, `max_fetch_bytes` | Limits for each download |
+| `[web] time_limit_s`, `memory_limit_mb` | Limits for reading one downloaded page |
+
+PDFs and web pages are processed in separate processes, at most 2 at a time. PDF processing has
+a time limit but **no memory limit**.
+
+## Manual test cheat sheet
+
+Start the proxy with `make dev`. All of these are **free** unless marked.
+
+| Check | Command | Expected |
+|---|---|---|
+| Proxy is up | `curl -s http://127.0.0.1:8000/health` | `"status":"ok"` |
+| Image | `uv run python scripts/send.py "q" --image fixtures/generated/screenshot_borders.png --count-only` | A saving |
+| Text PDF | `uv run python scripts/send.py "q" --pdf fixtures/generated/text_only.pdf --count-only` | A saving |
+| Row-order check | `uv run python scripts/send.py "q" --pdf fixtures/generated/mixed.pdf --count-only` | 0% saved; the debug page names page 4 |
+| Web page | `uv run python scripts/send.py "Summarize https://docs.python.org/3/tutorial/introduction.html" --web --count-only` | A web section on the debug page |
+| Bad header | `uv run python scripts/send.py "q" --level off --pdf-mode wrong --count-only` | HTTP 400 naming `X-PDF-Mode` |
+| Does PDF metadata cost tokens? | `uv run python scripts/metadata_experiment.py fixtures/generated/text_only.pdf` | Three counts and a verdict (reads your key) |
+| Streaming (**PAID**) | `uv run python scripts/send.py "Count from 1 to 30, one per line." --level off --stream` | Text arrives in pieces |
+
+For the code itself: `make check` runs lint, type checks and tests, with fake API replies.
+
+## Benchmark
+
+The benchmark runs each case at `off`, `balanced` and `aggressive`. Start the proxy first, and
+run it from the project folder. **Both modes send the content to Anthropic.**
+
+```sh
+make fixtures
+uv run python scripts/benchmark.py     # count mode: FREE
+make report                            # HTML report from the newest result in reports/
+```
+
+**Full mode is PAID.** It asks the model each question, checks the answer against the accepted
+answers, and asks a second model call ("the judge") whether a file answer at `balanced` or
+`aggressive` means the same as the answer at `off`.
+
+```sh
+uv run python scripts/benchmark.py --mode full
+```
+
+- It prints the **largest number of paid calls** and waits for you to type `y`. Run it in a
+  normal terminal. Check the number before agreeing. With all built-in cases the most is 51
+  (33 answers and 18 judge calls). Each call allows up to 4096 output tokens.
+- It makes a free count before each paid question, and skips the question if that fails. It
+  never retries a paid call.
+- Useful options: `--cases text_only,scanned`, `--levels off,balanced`, `--model`,
+  `--judge-model`, `--skip-judge`. Do not use `--yes` unless you already know the call count.
+- If a run stops, check your Anthropic usage page when the message asks you to. A timed-out
+  call may still be billed.
+
+**How an answer is judged:** the **whole** answer must equal the expected answer or one of the
+accepted forms. Commas, spaces, most capitals, some Markdown marks and one final period are
+ignored. So a correct answer with extra words does **not** match. Decide your accepted forms
+**before** a paid run, and do not change them after seeing the replies.
+
+For a web case, a right answer also passes only if its **supporting text was actually sent**:
+otherwise the model may have answered from memory. Web answers are not judged. A judge failure
+is shown as `?`, never as a pass.
+
+## A full test with your own files
+
+Keep your cases in `my_cases/`, which Git ignores. `--manifest` uses **only** the cases in the
+file you name. Do not add private cases to `scripts/make_fixtures.py` or
+`fixtures/manifest.toml`: Git tracks both, and `make fixtures` overwrites the second.
+
+### 1. Add files and cases
+
+```sh
+mkdir -p my_cases
+```
+
+Copy a PDF and an image into it. Then create `my_cases/cases.toml`:
+
+```toml
+[[case]]
+id = "my_pdf"
+kind = "pdf"
+path = "my_cases/report.pdf"
+question = "What is the total on page 2? Answer with only the value, nothing else."
+expected = "1,250"
+accept = ["1,250 EUR", "EUR 1,250"]
+
+[[case]]
+id = "my_image"
+kind = "image"
+path = "my_cases/photo.png"
+question = "What is the order number? Answer with only the value, nothing else."
+expected = "A-1001"
+
+[[case]]
+id = "my_page"
+kind = "web"
+url = "https://docs.python.org/3/tutorial/introduction.html"
+question = "In this page's example where rgba = rgb, what string is appended to rgba? Answer with only the value, nothing else."
+expected = "Alph"
+accept = ['"Alph"']
+evidence = 'rgba.append("Alph")'
+```
+
+Replace the file names, questions and answers with yours.
+
+- `id`: English letters, numbers, `_` and `-` only, each used once.
+- `path`: read from the project folder. Images can be JPEG, PNG, GIF or WebP.
+- `expected`: needed for full mode. `accept` is optional.
+- `evidence`: needed for web cases in full mode. It must hold the fact, and must not simply be
+  repeated from your question. Capitals and spacing are ignored when it is searched for.
+- A PDF should not be password-protected. A PDF with form fields or notes is kept whole.
+- **Turkish `İ`:** all-capital text with `İ` and normal Turkish capitalization do not match.
+  Put the normal spelling in `accept` too.
+- Pick questions with one short answer. Avoid common knowledge for web cases.
+
+### 2. Run it free first
+
+```sh
+uv run python scripts/benchmark.py --manifest my_cases/cases.toml
+make report
+```
+
+Check for `0 failed`. Open the request links in the report to see what would be sent.
+
+### 3. Check each web case's supporting text
+
+On the debug page of the web case at `balanced`, open `optimized_request.json` from the
+**Files** list. Find the text block that starts with `<fetched_page`, and check that your
+`evidence` is in it. In that file, quotes appear as `\"` and line breaks as `\n`. Repeat for
+`aggressive`, which keeps less text. If the text was cut, a right answer at that level will not
+pass. That result is useful: it shows a loss.
+
+Do not rely on the "extracted Markdown" view for this. A live page can also change between
+runs.
+
+### 4. Run the paid check (PAID)
+
+```sh
+uv run python scripts/benchmark.py --manifest my_cases/cases.toml --mode full
+```
+
+Read the call count before typing `y`. The three cases above need at most **12** calls: 8
+answers (web pages are not asked at `off`) and 4 judge calls. Then run `make report`.
+
+## Findings
+
+> **These results measure savings and check sample answers on a few generated files and three
+> web pages. They do not prove that quality is kept on your content.**
+
+There are two sets of numbers, from different versions of the code.
+
+| | Current savings | Answer quality |
+|---|---|---|
+| Run | free count run, 2026-11-30 | paid full run, 2026-11-30 |
+| Code | `952dcfa` (added the row-order check) | `0d499b0` (before it) |
+| Model | `claude-haiku-5-5` counts | `claude-haiku-5-5` answers and judge |
+| Rows | 36, 0 failed | 36, 0 failed, 51 paid calls |
+
+**How they connect:** the saved requests of both runs were compared for the 33 requests that
+send content (web pages are not fetched at `off`). 29 were identical. The other 4 (`mixed.pdf`
+at `balanced` and `aggressive`) now send exactly what the older run sent at `off`, where both of
+that file's questions were answered correctly. So the compared current requests contain nothing
+the paid run did not send. This is **not** a new quality run: model replies can differ between
+runs. Raw result files are not included in this repository.
+
+### Current savings: files
+
+Token counts for one question with one attached file. `mixed.pdf` and `complex_table.pdf` each
+have two questions; one row per file is shown (the first question).
+
+| File | Before | `balanced` | `aggressive` | Note |
+|---|---:|---:|---:|---|
+| large_photo.jpg | 4,741 | 1,573 (66.8%) | 962 (79.7%) | shrunk |
+| screenshot_borders.png | 4,739 | 1,575 (66.8%) | 738 (84.4%) | cropped, shrunk |
+| text_only.pdf | 27,533 | 8,526 (69.0%) | 8,526 (69.0%) | text only pages |
+| mixed.pdf | 10,693 | 10,693 (0.0%) | 10,693 (0.0%) | kept: row-order check, page 4 |
+| two_column.pdf | 7,602 | 7,602 (0.0%) | 4,658 (38.7%) | `balanced` kept: row-order check |
+| complex_table.pdf | 2,012 | 2,012 (0.0%) | 1,595 (20.7%) | `balanced` kept: no estimated saving |
+| scanned.pdf | 3,202 | 3,123 (2.5%) | 3,123 (2.5%) | pages sent as pictures |
+| **Total, 7 files** | **60,522** | **35,104 (42.0%)** | **30,295 (49.9%)** | |
+
+**One file drives much of the total:** `text_only.pdf` is about 75% of all tokens saved at
+`balanced` and 63% at `aggressive`. Your result will depend on your files.
+
+The row-order check lowered the file totals from 54.1% to 42.0% (`balanced`) and from 62.1% to
+49.9% (`aggressive`), because `mixed.pdf` is now sent as it came in.
+
+### Current savings: web pages
+
+**Compare with simple Markdown** (the whole page turned into plain Markdown). That is a fairer
+starting point than raw HTML.
+
+| Page | Simple Markdown | `balanced` sent | `aggressive` sent |
+|---|---:|---:|---:|
+| Wikipedia: Python | 111,179 | 32,020 (71.2% less) | 11,385 (89.8% less; **48,313 characters cut**) |
+| Python docs tutorial | 8,976 | 7,636 (14.9% less) | 6,772 (24.6% less) |
+| MDN: `<img>` | 30,864 | 9,115 (70.5% less) | 9,115 (70.5% less) |
+| **Total** | **151,019** | **48,771 (67.7% less)** | **27,272 (81.9% less)** |
+
+Cut text counts as "saved", although it is lost content. Against **raw HTML** the totals are
+92.2% and 95.6% less. **Those figures overstate the gain**, since few apps would send raw HTML.
+Live pages change, so your counts can differ.
+
+### Answer quality: the older paid run
+
+Each row is one run of one question per case.
+
+- **Files:** all 9 questions matched at all 3 levels, and the judge agreed on all 18
+  comparisons. All 7 files passed. The savings on those files at that time were 54.1%
+  (`balanced`) and 62.1% (`aggressive`); the current code saves less, as shown above.
+- **Web, `balanced`: 2 of 3 pages passed.** On those two: 67.0% less than simple Markdown
+  (92.5% less than raw HTML).
+- **Web, `aggressive`: 1 of 3 pages passed.** On that one: 24.6% less than simple Markdown
+  (76.2% less than raw HTML).
+
+| Web page | `balanced` | `aggressive` |
+|---|---|---|
+| Wikipedia: Python | passed | **not passed:** correct answer, but its supporting text had been cut, so it was likely from memory |
+| Python docs tutorial | passed | passed |
+| MDN: `<img>` | **not passed:** right value with extra words | **not passed:** right value with extra words |
+
+**Limits of this run:** generated, clean files; one or two questions per file; three public
+pages whose facts a model may know from training. No cut-off, refused, judge-disagrees or
+judge-error reply happened, so those paths are only tested with fake replies. Results say
+nothing about other models, including Claude Sonnet.
+
+### Does PDF metadata cost tokens?
+
+For one generated file (`text_only.pdf`), counted with `claude-haiku-5-5`, the original
+(19,280 bytes), a copy with metadata removed (18,756 bytes) and a copy with enlarged metadata
+(269,146 bytes) **all counted 27,518 input tokens**. Verdict: in this test, the enlarged
+metadata was not counted as tokens; it only added bytes.
+
+**All the limits of this verdict:** one file, one model, one run. Only the Title, Subject and
+Keywords fields were enlarged. XMP metadata, `/PieceInfo` and metadata inside nested objects
+were not tested. Only the counting endpoint was used, not the billed usage of a real message.
+There was no check in the same run that the count changes when page content changes.
+
+## Limitations
+
+- **Quality is not proven.** See the warning at the top.
+- Changing a PDF or image can lose layout, small figures, drawings or visual detail.
+- The two-column detector raises false alarms on many tables and lists. Those pages are sent as
+  pictures, with or without text, or the original is kept. The row-order check has its own
+  false alarms and misses.
+- Little testing on real-world PDFs and web pages. XFA forms, wide-colour images, real
+  computer-use requests, links to live PDFs and behaviour under low memory are untested.
+- Streaming together with counting, logging and web mode has only been tested with fake
+  replies.
+- PDF processing has no memory limit. A server that is killed abruptly may leave a processing
+  job running.
+- Web requests have no overall time limit (one page can take about 4 minutes), and web mode does
+  not work where a system proxy is required.
+- Web page text can contain misleading instructions.
+- There is no check of the API's total request size.
+- Setup is only tried on macOS 14 on Apple Silicon.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| `PROXY_ANTHROPIC_KEY missing in .env` | Add the key to `.env` in the project folder, then start the proxy from that folder. The old name `ANTHROPIC_API_KEY` is not used. |
+| `No proxy at ...` from the benchmark | Start `make dev` in another terminal. |
+| `no matching line in logs/requests.jsonl` | Run the benchmark from the same folder as the proxy. |
+| `Missing files ... make fixtures` | Run `make fixtures`. |
+| A free count failed with a connection timeout | The connection to Anthropic did not open within 10 s. Run the free count again. |
+| Nothing was saved on a PDF | Open its debug page and read the reason. |
+
+## Roadmap (MVP-2)
+
+None of this is built.
+
+- OpenAI and Google Gemini support, with their own image and PDF token rules.
+- Optional local OCR (Tesseract) for scanned pages.
+- A comparison with Anthropic's server-side `web_fetch` tool.
+- Advice on prompt caching for large, stable blocks.
+
+Also possible later: running in Docker, and sending only the annotated pages of a PDF as
+pictures instead of keeping the whole file. Neither is designed or approved.
+
+## License
+
+[MIT](LICENSE)
