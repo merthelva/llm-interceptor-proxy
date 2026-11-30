@@ -12,16 +12,19 @@ JS analogy: tests for a CLI's `--config` flag, plus one for a `.gitignore` rule.
 
 import base64
 import importlib
+import io
 import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 import respx
 from fastapi.testclient import TestClient
+from PIL import Image
 from test_benchmark import (  # noqa: F401
     bench,
     count_requests,
@@ -262,11 +265,165 @@ def test_every_allowed_kind_of_character_works_in_a_case_id(
     assert {r["case"] for r in saved(tmp_path)["results"]} == {"My-Report_2"}
 
 
+# --- which files a case may name ------------------------------------------------------------
+# A case file can come from someone else. Whatever it names is sent to Anthropic, even in the
+# free count mode, so it must not be able to name just any file on this computer.
+
+PRIVATE_TEXT = b"made-up-private-line: do not send\n"
+
+
+def one_case(path: str, kind: str = "pdf", case_id: str = "contract") -> str:
+    return (
+        f'[[case]]\nid = "{case_id}"\nkind = "{kind}"\npath = {json.dumps(path)}\n'
+        'question = "What?"\nexpected = "x"\n'
+    )
+
+
+def refused(
+    bench: ModuleType,
+    client: TestClient,
+    fake: respx.MockRouter,
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    *argv: str,
+) -> str:
+    """The run stops before anything is sent or saved. Returns the error message."""
+    assert run(bench, client, "--manifest", OWN, *argv) == 1
+    assert not fake.calls
+    assert not (root / "reports").exists()
+    output = capsys.readouterr()
+    assert "made-up-private-line" not in output.out + output.err
+    return output.err
+
+
+@pytest.mark.parametrize("way", ["full path", "dot dot", "shortcut inside the project"])
+def test_a_case_cannot_name_a_file_outside_the_project(
+    bench: ModuleType,
+    client: TestClient,
+    fake: respx.MockRouter,
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
+    way: str,
+) -> None:
+    outside = tmp_path_factory.mktemp("elsewhere") / "outside.pdf"
+    outside.write_bytes(MINE)  # a real PDF: only where it is can be the reason
+    path = str(outside)
+    if way == "dot dot":
+        path = os.path.relpath(outside, tmp_path)
+    write_own(tmp_path, one_case(path))
+    if way == "shortcut inside the project":
+        (tmp_path / "my_cases" / "link.pdf").symlink_to(outside)
+        path = "my_cases/link.pdf"
+        write_own(tmp_path, one_case(path))
+
+    error = refused(bench, client, fake, tmp_path, capsys)
+
+    assert f"{path} is outside the project folder" in error
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "content"),
+    [
+        ("notes.pdf", "pdf", PRIVATE_TEXT),
+        ("notes.txt", "pdf", PRIVATE_TEXT),
+        ("empty.pdf", "pdf", b""),
+        ("late.pdf", "pdf", PRIVATE_TEXT + b"%PDF-1.7\n"),
+        ("short.pdf", "pdf", b"%PDF"),
+        ("notes.png", "image", PRIVATE_TEXT),
+        ("png-inside.jpg", "image", picture_bytes()),
+        ("pdf-inside.png", "image", MINE),
+        ("sound.webp", "image", b"RIFF\x00\x00\x00\x00WAVEfmt "),
+    ],
+)
+def test_a_case_file_must_start_like_what_it_claims_to_be(
+    bench: ModuleType,
+    client: TestClient,
+    fake: respx.MockRouter,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    kind: str,
+    content: bytes,
+) -> None:
+    write_own(tmp_path, one_case(f"my_cases/{name}", kind))
+    (tmp_path / "my_cases" / name).write_bytes(content)
+
+    error = refused(bench, client, fake, tmp_path, capsys)
+
+    assert f"my_cases/{name} does not start like" in error
+
+
+def test_one_refused_file_stops_the_whole_run_before_the_good_one_is_sent(
+    bench: ModuleType,
+    client: TestClient,
+    fake: respx.MockRouter,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    write_own(
+        tmp_path,
+        one_case("my_cases/contract.pdf", case_id="good")
+        + one_case("my_cases/notes.pdf", case_id="bad"),
+    )
+    (tmp_path / "my_cases" / "notes.pdf").write_bytes(PRIVATE_TEXT)
+
+    assert "my_cases/notes.pdf" in refused(bench, client, fake, tmp_path, capsys)
+
+
+def test_full_mode_refuses_a_file_before_asking_to_pay(
+    bench: ModuleType,
+    client: TestClient,
+    fake: respx.MockRouter,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_own(tmp_path, one_case("my_cases/notes.pdf"))
+    (tmp_path / "my_cases" / "notes.pdf").write_bytes(PRIVATE_TEXT)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "y")
+
+    refused(bench, client, fake, tmp_path, capsys, "--mode", "full")
+
+    assert not asked
+
+
+@pytest.mark.parametrize(
+    ("name", "image_format"),
+    [("a.jpg", "JPEG"), ("a.JPEG", "JPEG"), ("a.png", "PNG"), ("a.gif", "GIF"), ("a.webp", "WEBP")],
+)
+def test_every_supported_image_type_is_still_accepted(
+    bench: ModuleType,
+    client: TestClient,
+    fake: respx.MockRouter,
+    tmp_path: Path,
+    name: str,
+    image_format: str,
+) -> None:
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 30), "navy").save(buffer, image_format)
+    write_own(tmp_path, one_case(f"my_cases/{name}", "image"))
+    (tmp_path / "my_cases" / name).write_bytes(buffer.getvalue())
+
+    assert run(bench, client, "--manifest", OWN) == 0
+
+
+def test_the_project_folder_is_where_the_script_lives_not_where_it_is_run(
+    scripts: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Run from the home folder, "inside the current folder" would allow nearly everything.
+    monkeypatch.chdir(tmp_path)
+
+    assert importlib.import_module("benchmark").PROJECT_DIR == PROJECT
+
+
 # --- Git ------------------------------------------------------------------------------------
 
 
-def test_git_ignores_everything_in_my_cases(tmp_path: Path) -> None:
-    """Tried in a new repository that has only the project's ignore rules."""
+@pytest.fixture
+def ignored(tmp_path: Path) -> Callable[[str], bool]:
+    """Asks Git, in a new repository that has only the project's ignore rules."""
     git = shutil.which("git")
     assert git is not None, "git is needed for this test"
     environment = {
@@ -277,14 +434,68 @@ def test_git_ignores_everything_in_my_cases(tmp_path: Path) -> None:
     shutil.copy(PROJECT / ".gitignore", tmp_path / ".gitignore")
     subprocess.run([git, "init", "-q"], cwd=tmp_path, env=environment, check=True)
 
-    def ignored(path: str) -> bool:
+    def ask(path: str) -> bool:
         command = [git, "-c", f"core.excludesFile={os.devnull}", "check-ignore", "-q", path]
         result = subprocess.run(command, cwd=tmp_path, env=environment)
         assert result.returncode in (0, 1), json.dumps(command)
         return result.returncode == 0
 
-    for path in ("my_cases/cases.toml", "my_cases/contract.pdf", "my_cases/deeper/photo.jpg"):
-        assert ignored(path), path
-    # Only the folder at the top is meant, and the project's own files stay tracked.
-    for path in ("fixtures/manifest.toml", "scripts/make_fixtures.py", "tests/my_cases/a.toml"):
-        assert not ignored(path), path
+    return ask
+
+
+# The proxy and the scripts write into whatever folder they are started from.
+@pytest.mark.parametrize("start", ["", "scripts/", "src/", "src/llm_interceptor_proxy/", "a/b/c/"])
+@pytest.mark.parametrize(
+    "written",
+    [
+        "logs/requests.jsonl",
+        "reports/benchmark-1.json",
+        "reports/metadata/bloated.pdf",
+        "screenshots/shot.png",
+        "my_cases/cases.toml",
+        "my_cases/deeper/photo.jpg",
+    ],
+)
+def test_git_ignores_private_folders_wherever_they_appear(
+    ignored: Callable[[str], bool], start: str, written: str
+) -> None:
+    assert ignored(start + written)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "debug/20261201-101010-0a1b2c/original_request.json",
+        "scripts/debug/20261201-101010-0a1b2c/originals/m0.b0.pdf",
+        "src/debug/20261201-101010-0a1b2c/decisions.json",
+        # Here the proxy's debug folder IS the source folder of the same name.
+        "src/llm_interceptor_proxy/debug/20261201-101010-0a1b2c/original_request.json",
+        "src/llm_interceptor_proxy/debug/debug/20261201-101010-0a1b2c/decisions.json",
+        ".claude/settings.json",
+        "scripts/.claude/notes.md",
+    ],
+)
+def test_git_ignores_debug_files_and_local_tool_settings(
+    ignored: Callable[[str], bool], path: str
+) -> None:
+    assert ignored(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/llm_interceptor_proxy/debug/__init__.py",
+        "src/llm_interceptor_proxy/debug/routes.py",
+        "src/llm_interceptor_proxy/debug/a_new_module.py",
+        "src/llm_interceptor_proxy/debug/templates/detail.html",
+        "src/llm_interceptor_proxy/storage.py",
+        "scripts/templates/report.html",
+        "scripts/make_fixtures.py",
+        "fixtures/manifest.toml",
+        "tests/test_debug_viewer.py",
+        "docs_example.md",
+        "optimizer.toml",
+    ],
+)
+def test_git_still_sees_the_projects_own_files(ignored: Callable[[str], bool], path: str) -> None:
+    assert not ignored(path)

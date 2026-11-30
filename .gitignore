@@ -1,15 +1,25 @@
-.env
+# The secrets file and any copy of it, such as a backup. Only the example is shared.
+.env*
+!.env.example
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
 /docs/
-/logs/
-/debug/
-/reports/
-/screenshots/
+# The proxy and the scripts write these into whatever folder they are started from, and they
+# can hold your content.
+logs/
+reports/
+screenshots/
+debug/
+# The debug viewer's source code is in a folder with that name, so it is let back in...
+!/src/llm_interceptor_proxy/debug/
+# ...except the request folders the proxy would write there if started one folder up.
+/src/llm_interceptor_proxy/debug/[0-9]*/
 fixtures/generated/
 # Your own benchmark files and questions. They can be private.
-/my_cases/
+my_cases/
+# Local settings of the Claude Code tool.
+.claude/
 .DS_Store

@@ -36,8 +36,11 @@ def scripts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def bench(scripts: None) -> ModuleType:
-    return importlib.import_module("benchmark")
+def bench(scripts: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
+    module = importlib.import_module("benchmark")
+    # A case may only name files inside the project folder. For a test, that is its own folder.
+    monkeypatch.setattr(module, "PROJECT_DIR", tmp_path)
+    return module
 
 
 def picture_bytes() -> bytes:
@@ -229,7 +232,8 @@ def test_an_error_that_only_the_log_records_fails_the_row(
 def test_an_optimizer_error_fails_the_row_and_the_run_goes_on(
     bench: ModuleType, client: TestClient, fake: respx.MockRouter, tmp_path: Path
 ) -> None:
-    broken = ("broken", "image", "fixtures/broken.png", b"not a picture")
+    # It starts like a picture, so the script sends it. The proxy then cannot read the rest.
+    broken = ("broken", "image", "fixtures/broken.png", b"\x89PNG\r\n\x1a\nnot a picture")
     write_cases(tmp_path, broken, IMAGE_CASE)
 
     assert run(bench, client, "--levels", "balanced") == 1

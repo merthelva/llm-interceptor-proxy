@@ -12,10 +12,14 @@ JS analogy: integration tests with a mocked `fetch` layer and a mocked vendor AP
 # ruff: noqa: F811
 
 import base64
+import codecs
 import io
+import itertools
 import json
 import random
+import re
 import socket
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -415,6 +419,99 @@ def test_a_page_cannot_close_its_wrapper_early() -> None:
     assert opening == (
         '<fetched_page url="https://a.test/%22%3E%3Cx" title="A \'title\') (/fetched_page)">'
     )
+
+
+@pytest.mark.parametrize("middle", ["", "/"], ids=["spaces only", "with a slash"])
+def test_the_wrapper_check_stays_fast_on_a_long_run_of_spaces(middle: str) -> None:
+    # A pattern that can split the spaces in many ways takes seconds here, and it runs in the
+    # server itself, so every other request would wait.
+    hostile = "<" + " " * 30_000 + middle + " " * 10_000 + "x"
+    started = time.perf_counter()
+
+    wrapped = wrap_sent(URL, "title", hostile)
+
+    assert time.perf_counter() - started < 1.0
+    assert hostile in wrapped
+
+
+def test_the_wrapper_check_finds_what_the_first_version_found() -> None:
+    # The faster pattern must protect against exactly the same text. Every short mix of the
+    # pieces that matter is compared with the first pattern.
+    first = re.compile(r"<(?=\s*/?\s*fetched_page)", re.IGNORECASE)
+    pieces = ["<", "/", " ", "\n", "\t", "FETCHED_page", "x"]
+    protected = 0
+    for length in range(1, 6):
+        for chosen in itertools.product(pieces, repeat=length):
+            written = "".join(chosen)
+            expected = first.sub("&lt;", written)
+            assert wrap_sent(URL, "t", written).split("\n", 1)[1] == f"{expected}\n</fetched_page>"
+            protected += expected != written
+    assert protected > 100  # the mixes really do include text that has to be changed
+
+
+# --- the server's choice of character set ---------------------------------------------------
+
+# Names a hostile server could send. Each is known to Python and is not a web page encoding.
+UNLISTED = ["punycode", "Punycode", "unicode_escape", "raw_unicode_escape", "utf-7", "cp037"]
+
+
+@pytest.mark.parametrize("charset", UNLISTED)
+def test_an_unlisted_character_set_is_read_as_utf_8(charset: str) -> None:
+    body = "Türkçe words -abc \\u0041 +AEE- end".encode()
+
+    assert web_extract.decode(body, charset) == (body.decode(), "utf-8")
+
+
+@pytest.mark.parametrize(
+    ("charset", "used"),
+    [
+        ("UTF-8", "utf-8"),
+        ("utf-8-sig", "utf-8-sig"),
+        ("utf-16", "utf-16"),
+        ("us-ascii", "ascii"),
+        ("ISO-8859-1", "iso8859-1"),
+        ("ISO-8859-9", "iso8859-9"),
+        ("latin5", "iso8859-9"),
+        ("windows-1254", "cp1254"),
+        ("windows-1252", "cp1252"),
+        ("windows-1251", "cp1251"),
+        ("KOI8-R", "koi8-r"),
+        ("Shift_JIS", "shift_jis"),
+        ("EUC-JP", "euc_jp"),
+        ("GB2312", "gb2312"),
+        ("GB18030", "gb18030"),
+        ("Big5", "big5"),
+        ("EUC-KR", "euc_kr"),
+        ("windows-874", "cp874"),
+    ],
+)
+def test_common_web_character_sets_are_still_used(charset: str, used: str) -> None:
+    assert web_extract.decode(b"plain", charset)[1] == used
+
+
+def test_every_listed_character_set_is_spelled_the_way_python_spells_it() -> None:
+    # A misspelled entry would never match, and its pages would silently be read as UTF-8.
+    listed = web_extract._WEB_CHARSETS
+    assert {codecs.lookup(name).name for name in listed} == listed
+
+
+@pytest.mark.parametrize("charset", [None, "", "no-such-charset", "a\x00b"])
+def test_a_missing_or_nonsense_character_set_is_read_as_utf_8(charset: str | None) -> None:
+    assert web_extract.decode("şğı".encode(), charset) == ("şğı", "utf-8")
+
+
+def test_a_server_cannot_choose_a_slow_decoder_for_a_page(
+    client: TestClient, fake: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Through the whole app: a plain-text page is decoded in the server itself.
+    async def fetch(url: str, timeout_s: float, max_bytes: int) -> Fetched:
+        return Fetched(url, "text/plain", "punycode", b"Plain words stay -abc")
+
+    monkeypatch.setattr(web, "fetch", fetch)
+
+    send(client, request())
+
+    assert "Plain words stay -abc" in forwarded(fake)[-1]["text"]
 
 
 # --- what is sent and what "Before" is ------------------------------------------------------

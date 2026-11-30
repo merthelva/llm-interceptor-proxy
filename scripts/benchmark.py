@@ -36,6 +36,9 @@ import httpx
 from llm_interceptor_proxy.models import RequestRecord
 from llm_interceptor_proxy.storage import Storage
 
+# A case may only name files inside this folder. Taken from where this script lives, not from
+# where it is run: run from your home folder, "inside this folder" would allow almost anything.
+PROJECT_DIR = Path(__file__).resolve().parents[1]
 MANIFEST = Path("fixtures/manifest.toml")
 REPORTS = Path("reports")
 LEVELS = ("off", "balanced", "aggressive")
@@ -52,6 +55,13 @@ _IMAGE_TYPES = {
     ".png": "image/png",
     ".gif": "image/gif",
     ".webp": "image/webp",
+}
+# The first bytes of each kind of file. WebP is checked separately: its mark comes in two parts.
+_FILE_STARTS = {
+    "application/pdf": (b"%PDF-",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
 }
 # One web page can take minutes: downloading, reading it in its own process, and counting.
 _TIMEOUT = httpx.Timeout(600, connect=10)
@@ -186,6 +196,42 @@ def select_levels(wanted: str) -> list[str]:
     if not names or any(name not in LEVELS for name in names):
         raise ValueError(f"levels must be chosen from: {', '.join(LEVELS)}")
     return [level for level in LEVELS if level in names]
+
+
+def _starts_like(path: Path, kind: str) -> bool:
+    """Do the first bytes match the type the file will be sent as? Not a check of the rest."""
+    media_type = "application/pdf" if kind == "pdf" else _IMAGE_TYPES[path.suffix.lower()]
+    with path.open("rb") as file:
+        start = file.read(12)
+    if media_type == "image/webp":
+        return start[:4] == b"RIFF" and start[8:12] == b"WEBP"
+    return start.startswith(_FILE_STARTS[media_type])
+
+
+def refused_files(cases: list[Case]) -> list[str]:
+    """Why files that the cases name must not be sent. Empty means all of them may be.
+
+    A case file can come from someone else, and whatever it names goes to Anthropic, even in
+    the free count mode. So a file must be inside the project folder, after following any
+    shortcuts, and must start like a PDF or image. The second rule is what protects other
+    files in the project, such as the secrets file. A real PDF or image inside the project
+    can still be named.
+    """
+    project = PROJECT_DIR.resolve()
+    problems = []
+    for case in cases:
+        if case.kind == "web":
+            continue
+        path = Path(case.source)
+        try:
+            if not path.resolve().is_relative_to(project):
+                problems.append(f"{case.source} is outside the project folder")
+            elif not _starts_like(path, case.kind):
+                wanted = "a PDF" if case.kind == "pdf" else "the image type its name says"
+                problems.append(f"{case.source} does not start like {wanted}")
+        except OSError as error:
+            problems.append(f"{case.source} cannot be read ({type(error).__name__})")
+    return problems
 
 
 def build_body(case: Case, model: str) -> dict:
@@ -716,6 +762,15 @@ def benchmark(client: httpx.Client, args: argparse.Namespace) -> int:
     unknown = [source for source in unknown if Path(source).suffix.lower() not in _IMAGE_TYPES]
     if unknown:
         print(f"Unsupported image type: {', '.join(unknown)}", file=sys.stderr)
+        return 1
+    # Every file is checked before the first one is sent.
+    refused = refused_files(cases)
+    if refused:
+        print(
+            f"Cannot start: {'; '.join(refused)}. Nothing was sent. A case may only name a PDF "
+            f"or an image inside {PROJECT_DIR}; copy yours into my_cases/.",
+            file=sys.stderr,
+        )
         return 1
     full = args.mode == "full"
     if full:

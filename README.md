@@ -148,8 +148,12 @@ console.log(reply.content.filter((b) => b.type === "text").map((b) => b.text).jo
 - `debug/<request-id>/` holds **originals and optimized content**. Turn it off with
   `debug_artifacts = false`. Nothing deletes old logs, debug files or reports for you.
 - `reports/` can hold questions, expected answers and model replies.
-- Git ignores `.env`, `logs/`, `debug/`, `reports/`, `screenshots/`, `fixtures/generated/` and
-  `my_cases/`. It does **not** ignore files you put elsewhere.
+- Git ignores `.env` and copies whose names start with `.env` (except `.env.example`). It
+  ignores folders named `logs/`, `debug/`, `reports/`, `screenshots/` and `my_cases/` at any
+  depth (the app's own `debug/` source folder stays visible), and `fixtures/generated/`. It does
+  **not** ignore other files, such as your own documents outside these folders.
+- A benchmark case file from someone else decides which files are sent to Anthropic, **even in
+  the free count mode**. Read it before you run it.
 - Changing `upstream_base_url` sends your key and your content to that address.
 - In web mode, downloaded pages are untrusted. The proxy only connects to public addresses and
   does not use cookies or your system proxy. Wrapping the page text does **not** stop a page
@@ -268,7 +272,9 @@ It is a **warning sign, not a repair**:
 With `X-Optimize-Web: true`, the proxy downloads up to 3 links found in your **last** message,
 extracts the main text, and adds it to that message. A link to a PDF goes through the PDF steps.
 Long text is cut and marked. In `balanced`, up to 2 pictures per page are added; very small
-ones are skipped. A page that cannot be fetched adds nothing, with a recorded reason. The
+ones are skipped. A page that cannot be fetched adds nothing, with a recorded reason. Only
+common web character sets are used; a page that names another one is read as UTF-8, so some of
+its characters may come out wrong. The
 server-side `web_fetch` tool is not affected: it runs at Anthropic.
 
 ## Settings: optimizer.toml
@@ -402,7 +408,10 @@ evidence = 'rgba.append("Alph")'
 Replace the file names, questions and answers with yours.
 
 - `id`: English letters, numbers, `_` and `-` only, each used once.
-- `path`: read from the project folder. Images can be JPEG, PNG, GIF or WebP.
+- `path`: read from the project folder. Images can be JPEG, PNG, GIF or WebP. The file must be
+  **inside the project folder**, also after following links, and its first bytes must match a
+  PDF, or the image type its name says. Otherwise the run stops before anything is sent. These
+  checks do not stop a case from naming another real PDF or image inside the project.
 - `expected`: needed for full mode. `accept` is optional.
 - `evidence`: needed for web cases in full mode. It must hold the fact, and must not simply be
   repeated from your question. Capitals and spacing are ignored when it is searched for.

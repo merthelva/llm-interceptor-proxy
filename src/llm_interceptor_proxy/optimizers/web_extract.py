@@ -7,6 +7,7 @@ separate process with a time and a memory limit.
 JS analogy: the code inside a Web Worker that runs Readability over untrusted HTML.
 """
 
+import codecs
 import io
 import re
 import warnings
@@ -26,6 +27,24 @@ MAX_IMAGE_CANDIDATES = 10  # a page cannot make the proxy download hundreds of p
 _MAX_TITLE = 300
 _SKIPPED_IMAGE_WORDS = ("logo", "icon", "sprite", "avatar", "pixel")
 
+# The character sets web pages are written in, by Python's own names.
+_WEB_CHARSETS = frozenset(
+    {
+        # Unicode and plain English
+        *("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "ascii"),
+        # The ISO 8859 family (there is no part 12). Part 9 is Turkish.
+        *(f"iso8859-{part}" for part in range(1, 17) if part != 12),
+        # The Windows family. 1254 is Turkish.
+        *(f"cp125{last}" for last in range(9)),
+        # Cyrillic, Thai and old Mac
+        *("cp866", "cp874", "tis-620", "koi8-r", "koi8-u", "mac-roman"),
+        # Japanese, Chinese and Korean
+        *("shift_jis", "cp932", "euc_jp", "iso2022_jp"),
+        *("gb2312", "gbk", "gb18030", "big5", "big5hkscs", "cp950"),
+        *("euc_kr", "cp949"),
+    }
+)
+
 # ![alt](address "optional title"). The address is either wrapped in <...>, which is how
 # trafilatura writes one that holds brackets, or bare with at most one level of brackets.
 _MARKDOWN_IMAGE = re.compile(
@@ -44,14 +63,24 @@ class ExtractedPage:
     image_urls: list[str]  # worth trying, best first
 
 
+def _web_charset(charset: str | None) -> str:
+    """Python's name for the server's character set, if web pages use it. Else UTF-8."""
+    try:
+        name = codecs.lookup(charset or "utf-8").name  # turns "latin5" into "iso8859-9"
+    except (LookupError, ValueError):
+        return "utf-8"
+    return name if name in _WEB_CHARSETS else "utf-8"
+
+
 def decode(body: bytes, charset: str | None) -> tuple[str, str]:
-    """The text and the character set used: the server's if Python knows it, else UTF-8."""
-    if charset:
-        try:
-            return body.decode(charset, errors="replace"), charset
-        except (LookupError, ValueError):
-            pass
-    return body.decode("utf-8", errors="replace"), "utf-8"
+    """The text and the character set used.
+
+    The server chooses `charset`, and plain-text pages are decoded in the server process
+    itself. Python knows many more names than web pages use, and some of them, such as
+    "punycode", take minutes on a large download. So only listed ones are used.
+    """
+    name = _web_charset(charset)
+    return body.decode(name, errors="replace"), name
 
 
 def _convert_whole_page(body: bytes, charset: str) -> str:

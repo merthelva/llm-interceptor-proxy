@@ -30,7 +30,9 @@ _TOO_SMALL = (
 _MAX_REASON_LENGTH = 300
 _URL = re.compile(r"https?://[^\s<>\"'\]]+")
 _TRAILING = ".,;:!?"
-_WRAPPER_TAG = re.compile(r"<(?=\s*/?\s*fetched_page)", re.IGNORECASE)
+# The second `\s*` comes only after a slash. With a bare `/?` between two of them, a long run
+# of spaces could be split between them in every way, which froze the server for seconds.
+_WRAPPER_TAG = re.compile(r"<(?=\s*(?:/\s*)?fetched_page)", re.IGNORECASE)
 
 
 @dataclass

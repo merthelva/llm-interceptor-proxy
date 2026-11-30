@@ -322,7 +322,8 @@ def test_an_unusable_answer_is_neither_right_nor_wrong_nor_judged(
 def test_a_failed_free_check_skips_the_paid_call(
     bench: ModuleType, client: TestClient, fake: respx.MockRouter, tmp_path: Path
 ) -> None:
-    broken = ("broken", "image", "fixtures/broken.png", b"not a picture")
+    # It starts like a picture, so the script sends it. The proxy then cannot read the rest.
+    broken = ("broken", "image", "fixtures/broken.png", b"\x89PNG\r\n\x1a\nnot a picture")
     write_cases(tmp_path, broken)
     replies(fake)
 
