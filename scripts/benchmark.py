@@ -7,6 +7,10 @@ counts for free before each paid call, and never retries a paid call.
 Both modes send the content to Anthropic, so use only generated, public or non-sensitive
 files. This script never reads the API key. The proxy has it.
 
+Your own cases go in their own file, in the folder `my_cases/`, which Git ignores:
+`--manifest my_cases/cases.toml` uses only the cases in that file. Paths inside it are read
+from the folder you run this in, like the ones in the built-in file.
+
 The proxy's reply does not say whether an optimizer failed (a page that could not be
 downloaded looks like "0% saved"), so each request is also looked up in the proxy's log,
 logs/requests.jsonl. Run this from the same folder as the proxy.
@@ -39,6 +43,9 @@ KINDS = ("image", "pdf", "web")
 DEFAULT_PROXY = "http://127.0.0.1:8000"
 DEFAULT_MODEL = "claude-haiku-5-5"
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+# An id travels in a request header, which cannot hold every character. Spelled out because
+# "\w" would also allow letters and digits of other alphabets.
+_CASE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _IMAGE_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -108,6 +115,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="count",
         help="count is free; full makes PAID calls (default: %(default)s)",
     )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=MANIFEST,
+        help="the file that lists the cases; only its cases are used (default: %(default)s)",
+    )
     parser.add_argument("--cases", default="all", help='"all" or ids such as text_only,scanned')
     parser.add_argument("--levels", default=",".join(LEVELS), help="default: %(default)s")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="default: %(default)s")
@@ -127,6 +140,13 @@ def load_cases(path: Path) -> list[Case]:
         source = entry.get("url" if kind == "web" else "path")
         if kind not in KINDS or not all((entry.get("id"), source, entry.get("question"))):
             raise ValueError(f"unusable case in {path}: {entry.get('id') or entry}")
+        # Checked here, so one bad id stops the run before any case is sent.
+        case_id = entry["id"]
+        if not isinstance(case_id, str) or not _CASE_ID.fullmatch(case_id):
+            raise ValueError(
+                f"unusable case id {case_id!r} in {path}: use only English letters, numbers, "
+                "underscores and hyphens"
+            )
         expected, accept = entry.get("expected"), entry.get("accept", [])
         evidence = entry.get("evidence")
         texts = [t for t in (expected, evidence) if t is not None]
@@ -137,6 +157,8 @@ def load_cases(path: Path) -> list[Case]:
         cases.append(
             Case(entry["id"], kind, source, entry["question"], expected, tuple(accept), evidence)
         )
+    if not cases:  # such as a misspelled heading: a run of nothing must not look successful
+        raise ValueError(f"no [[case]] entries in {path}")
     ids = Counter(case.id for case in cases)
     repeated = [name for name, count in ids.items() if count > 1]
     if repeated:
@@ -676,14 +698,19 @@ def check_proxy(client: httpx.Client) -> str | None:
 
 def benchmark(client: httpx.Client, args: argparse.Namespace) -> int:
     try:
-        cases = select_cases(load_cases(MANIFEST), args.cases)
+        cases = select_cases(load_cases(args.manifest), args.cases)
         levels = select_levels(args.levels)
     except (OSError, ValueError) as error:
         print(f"Cannot start: {error}", file=sys.stderr)
         return 1
     missing = [c.source for c in cases if c.kind != "web" and not Path(c.source).is_file()]
     if missing:
-        print(f"Missing files: {', '.join(missing)}. Run `make fixtures`.", file=sys.stderr)
+        advice = (
+            "Run `make fixtures`."
+            if args.manifest == MANIFEST
+            else "Check each path in your case file; it is read from the project folder."
+        )
+        print(f"Missing files: {', '.join(missing)}. {advice}", file=sys.stderr)
         return 1
     unknown = [c.source for c in cases if c.kind == "image"]
     unknown = [source for source in unknown if Path(source).suffix.lower() not in _IMAGE_TYPES]

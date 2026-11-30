@@ -10,4 +10,6 @@ __pycache__/
 /reports/
 /screenshots/
 fixtures/generated/
+# Your own benchmark files and questions. They can be private.
+/my_cases/
 .DS_Store
