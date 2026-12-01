@@ -649,12 +649,14 @@ There was no check in the same run that the count changes when page content chan
 
 ## Roadmap (MVP-2)
 
-None of this is built.
+This project works with the **Anthropic API only**. Support for other providers is not planned.
 
-- OpenAI and Google Gemini support, with their own image and PDF token rules.
-- Optional local OCR (Tesseract) for scanned pages.
-- A comparison with Anthropic's server-side `web_fetch` tool.
-- Advice on prompt caching for large, stable blocks.
+None of this is built. In order of priority:
+
+1. Advice on prompt caching for large, stable blocks.
+2. A comparison with Anthropic's server-side `web_fetch` tool.
+3. Optional local OCR (Tesseract) for scanned pages, only if a trial on real scans shows it is
+   worth it.
 
 Also possible later: running in Docker, and sending only the annotated pages of a PDF as
 pictures instead of keeping the whole file. Neither is designed or approved.
