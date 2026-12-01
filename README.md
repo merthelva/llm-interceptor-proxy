@@ -38,16 +38,68 @@ and checks a set of sample questions to see whether the answers can still be fou
 
 ## Quick setup
 
-Setup has been used on **macOS 14 on Apple Silicon only**. Linux and Windows are untested.
+### Supported systems
 
-**You need:** Git, [uv](https://docs.astral.sh/uv/) (the project was built with uv 0.13.0),
-`make` (part of Apple's Command Line Tools) and an Anthropic API key. You do not need to
-install Python yourself: uv uses its own copy, in the version named in `.python-version`.
+| System | Status |
+|---|---|
+| macOS 14 on Apple Silicon | Setup and use have been tried here. |
+| Linux: Ubuntu 24.04, x64 and ARM64 | Passed **automated tests only**, on GitHub's test machines. The setup steps below have not been followed by hand. |
+| Windows through WSL2 | Expected to work, **untested**. |
+| Newer macOS on Apple Silicon; other Linux with glibc 2.28 or newer | Untested. |
 
-1. In the project folder, install the dependencies:
+The automated tests install the locked dependencies, make the sample files and run `make check`'s
+three parts. One test starts the proxy as its own server and sends it a sample PDF, with a local
+stand-in for Anthropic. They make no real API calls.
+
+**These cannot run this project** with the current dependency versions (`uv.lock`):
+
+- Intel Macs, and macOS before 14.
+- Alpine and other musl-based Linux.
+- Linux with glibc older than 2.28, such as Ubuntu 18.04 or CentOS 7.
+
+Windows **without** WSL2 is not supported: these steps and commands do not cover it.
+
+### What you need
+
+Git, [uv](https://docs.astral.sh/uv/) (the project was built with uv 0.13.0), `make` and an
+Anthropic API key. You do not need to install Python yourself: uv uses its own copy, in the
+version named in `.python-version`.
+
+- **macOS:** `make` is part of Apple's Command Line Tools.
+- **Ubuntu, including Ubuntu in WSL2** (these commands are untested):
+
+  ```sh
+  sudo apt update
+  sudo apt install git make curl
+  curl -LsSf https://astral.sh/uv/0.13.0/install.sh | sh
+  ```
+
+  The last line downloads and runs uv's installer. Then open a new terminal, and check that
+  `uv --version` works. See also [uv's install page](https://docs.astral.sh/uv/getting-started/installation/).
+
+#### Windows: set up WSL2 first (untested)
+
+WSL2 runs Linux inside Windows. It needs Windows 11, or Windows 10 version 2004 (build 19041)
+or newer.
+
+1. Open PowerShell as administrator, run `wsl --install`, then restart the computer. This
+   installs Ubuntu. If it only shows help text, WSL is already there: run
+   `wsl --list --online`, then `wsl --install -d <name>` with an Ubuntu name from that list.
+   [Microsoft's guide](https://learn.microsoft.com/en-us/windows/wsl/install) has more.
+2. In PowerShell, run `wsl --list --verbose`. Your Ubuntu must show version **2**.
+3. Open Ubuntu. Do **everything else** there: install the tools above, then follow the steps
+   below. The Ubuntu version you get may not be 24.04, the only one with automated tests.
+4. Clone into your Linux home folder (run `cd ~` first), not under `/mnt/c/`. Microsoft
+   [advises this](https://learn.microsoft.com/en-us/windows/wsl/filesystems) for speed.
+
+### Steps
+
+1. Get the code, then install the dependencies. Run all later commands in this folder.
 
    ```sh
-   uv sync
+   git clone https://github.com/merthelva/llm-interceptor-proxy.git
+   cd llm-interceptor-proxy
+   uv sync --locked
    ```
 
 2. Create your secrets file, then put your key in it with a text editor:
@@ -81,7 +133,9 @@ install Python yourself: uv uses its own copy, in the version named in `.python-
    ```
 
    You should see `tokens_before`, `tokens_after`, `saved_pct` and a `debug_url`. Open that
-   address in a browser to see what was changed.
+   address in a browser to see what was changed. With WSL2, try it in your Windows browser
+   (untested). **Do not make the proxy listen on `0.0.0.0` to get this working:** it has no
+   login (see [Security and privacy](#security-and-privacy)).
 
 Run every command from the project folder. The proxy writes `logs/` and `debug/` into the
 folder it is started from, and the scripts look for them there.
@@ -560,7 +614,8 @@ There was no check in the same run that the count changes when page content chan
   not work where a system proxy is required.
 - Web page text can contain misleading instructions.
 - There is no check of the API's total request size.
-- Setup is only tried on macOS 14 on Apple Silicon.
+- Setup and real use have only been tried on macOS 14 on Apple Silicon. Linux has automated
+  tests only, and WSL2 is untested (see [Supported systems](#supported-systems)).
 
 ## Troubleshooting
 
