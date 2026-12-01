@@ -29,9 +29,10 @@ from llm_interceptor_proxy.optimizers.web import (
 from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy, ImageConfig
 from llm_interceptor_proxy.providers.anthropic import (
     AnthropicAdapter,
+    InputUsage,
     UpstreamStream,
     UpstreamUnreachable,
-    read_input_tokens,
+    read_input_usage,
 )
 from llm_interceptor_proxy.providers.base import (
     AttachmentRef,
@@ -605,6 +606,12 @@ def _proxy_headers(record: RequestRecord) -> dict[str, str]:
     }
 
 
+def _record_usage(record: RequestRecord, usage: InputUsage) -> None:
+    record.actual_input_tokens = usage.total
+    record.cache_creation_input_tokens = usage.cache_creation
+    record.cache_read_input_tokens = usage.cache_read
+
+
 def _save(
     record: RequestRecord,
     storage: Storage,
@@ -712,7 +719,7 @@ async def handle_messages(
         stream = response
 
         def finish_stream() -> None:
-            record.actual_input_tokens = stream.input_tokens
+            _record_usage(record, stream.input_usage)
             if stream.error:
                 record.errors.append(stream.error)
             finish()
@@ -727,6 +734,6 @@ async def handle_messages(
             payload = json.loads(bytes(response.body))
         except ValueError:
             payload = None
-        record.actual_input_tokens = read_input_tokens(payload)
+        _record_usage(record, read_input_usage(payload))
         finish()
     return response

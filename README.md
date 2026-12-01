@@ -259,6 +259,12 @@ Streaming (`"stream": true`) is passed through as it arrives. Anthropic's error 
 passed through, as are the `retry-after` and `x-should-retry` headers. If Anthropic cannot be
 reached, the proxy returns 502.
 
+In the request log, `actual_input_tokens` is the whole input that a paid reply reports,
+including tokens written to or read from a prompt cache. Those two are also logged as
+`cache_creation_input_tokens` and `cache_read_input_tokens` (empty if not reported). The three
+kinds of input have different prices, so the total alone does not show the cost. The free
+`tokens_before` and `tokens_after` counts ignore caching.
+
 ## What happens to attachments
 
 Only attachments sent as **base64 data** are optimized, including those inside tool results.
@@ -299,6 +305,12 @@ and figures are marked as omitted.
 - the estimate shows no saving; or
 - processing takes too long.
 
+**A later image can change an earlier PDF.** The decision is made again on every request. If
+new pictures would take a request past 20 images, the PDF is kept whole when another image has
+a side over 3000 px or cannot be measured (such as one given by URL). So an image added later
+in a conversation can change how an earlier PDF is sent. A prompt cache then cannot be reused
+from that point on.
+
 On pages sent as text only, pictures under 2% of the page and drawings made of fewer than 200
 shapes are **not sent**.
 
@@ -330,6 +342,13 @@ ones are skipped. A page that cannot be fetched adds nothing, with a recorded re
 common web character sets are used; a page that names another one is read as UTF-8, so some of
 its characters may come out wrong. The
 server-side `web_fetch` tool is not affected: it runs at Anthropic.
+
+**A downloaded page lasts for one request only.** The proxy adds it to the copy it sends, and
+your app never receives it. On your next request, links are searched only in the new last
+message, so a follow-up question does not include the page. The earlier message also differs
+from what was sent before, so a prompt cache cannot be reused from that message on. To ask
+about the page again, put its link in your new message. It is then downloaded again, and may
+have changed.
 
 ## Settings: optimizer.toml
 
