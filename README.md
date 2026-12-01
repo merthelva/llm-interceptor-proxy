@@ -259,6 +259,15 @@ Streaming (`"stream": true`) is passed through as it arrives. Anthropic's error 
 passed through, as are the `retry-after` and `x-should-retry` headers. If Anthropic cannot be
 reached, the proxy returns 502.
 
+In the request log, `actual_input_tokens` is the whole input that a paid reply reports,
+including tokens written to or read from a prompt cache. Those two are also logged as
+`cache_creation_input_tokens` and `cache_read_input_tokens` (empty if not reported). Cache
+writes are also split into `cache_creation_5m_input_tokens` and
+`cache_creation_1h_input_tokens`, by how long the cache lasts. The split is empty if the reply
+gives none, or one that does not add up to the cache writes. These kinds of input have
+different prices, so the total alone does not show the cost. The free
+`tokens_before` and `tokens_after` counts ignore caching.
+
 ## What happens to attachments
 
 Only attachments sent as **base64 data** are optimized, including those inside tool results.
@@ -299,6 +308,12 @@ and figures are marked as omitted.
 - the estimate shows no saving; or
 - processing takes too long.
 
+**A later image can change an earlier PDF.** The decision is made again on every request. If
+new pictures would take a request past 20 images, the PDF is kept whole when another image has
+a side over 3000 px or cannot be measured (such as one given by URL). So an image added later
+in a conversation can change how an earlier PDF is sent. A prompt cache then cannot be reused
+from that point on.
+
 On pages sent as text only, pictures under 2% of the page and drawings made of fewer than 200
 shapes are **not sent**.
 
@@ -330,6 +345,13 @@ ones are skipped. A page that cannot be fetched adds nothing, with a recorded re
 common web character sets are used; a page that names another one is read as UTF-8, so some of
 its characters may come out wrong. The
 server-side `web_fetch` tool is not affected: it runs at Anthropic.
+
+**A downloaded page lasts for one request only.** The proxy adds it to the copy it sends, and
+your app never receives it. On your next request, links are searched only in the new last
+message, so a follow-up question does not include the page. The earlier message also differs
+from what was sent before, so a prompt cache cannot be reused from that message on. To ask
+about the page again, put its link in your new message. It is then downloaded again, and may
+have changed.
 
 ## Settings: optimizer.toml
 
@@ -630,12 +652,14 @@ There was no check in the same run that the count changes when page content chan
 
 ## Roadmap (MVP-2)
 
-None of this is built.
+This project works with the **Anthropic API only**. Support for other providers is not planned.
 
-- OpenAI and Google Gemini support, with their own image and PDF token rules.
-- Optional local OCR (Tesseract) for scanned pages.
-- A comparison with Anthropic's server-side `web_fetch` tool.
-- Advice on prompt caching for large, stable blocks.
+None of this is built. In order of priority:
+
+1. Advice on prompt caching for large, stable blocks.
+2. A comparison with Anthropic's server-side `web_fetch` tool.
+3. Optional local OCR (Tesseract) for scanned pages, only if a trial on real scans shows it is
+   worth it.
 
 Also possible later: running in Docker, and sending only the annotated pages of a PDF as
 pictures instead of keeping the whole file. Neither is designed or approved.

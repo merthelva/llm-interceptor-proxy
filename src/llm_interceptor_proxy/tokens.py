@@ -13,13 +13,15 @@ Tier = Literal["standard", "high"]
 TIER_CAPS: dict[Tier, tuple[int, int]] = {"standard": (1568, 1568), "high": (2576, 4784)}
 
 _PATCH = 28  # the API charges one token for each 28x28 pixel square
-_MODEL_VERSION = re.compile(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)-(\d+)")
+# The minor version is optional ("claude-sonnet-5") and has at most two digits, so the release
+# date in a name such as "claude-opus-4-20250514" is not read as one.
+_MODEL_VERSION = re.compile(r"claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?")
 
 
 def model_tier(model: str) -> Tier:
     """High resolution for Claude 4.7 and later; unknown names count as standard."""
     found = _MODEL_VERSION.search(model)
-    if found and (int(found[1]), int(found[2])) >= (4, 7):
+    if found and (int(found[1]), int(found[2] or 0)) >= (4, 7):
         return "high"
     return "standard"
 

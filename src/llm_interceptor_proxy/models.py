@@ -53,3 +53,11 @@ class RequestRecord(BaseModel):
     # extra count does not make the Before and After counts any less usable.
     tokens_simple: int | None = None
     tokens_simple_note: str | None = None
+    # From a paid reply, and already included in `actual_input_tokens`. What is left of that
+    # total after these two was neither written to nor read from the cache.
+    cache_creation_input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    # `cache_creation_input_tokens` split by cache lifetime, as the two have different prices.
+    # Empty if the reply gave no split, or one that does not add up to that number.
+    cache_creation_5m_input_tokens: int | None = None
+    cache_creation_1h_input_tokens: int | None = None

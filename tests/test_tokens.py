@@ -32,6 +32,13 @@ def test_image_tokens() -> None:
         ("claude-haiku-4-5-20251001", "standard"),
         ("some-other-model", "standard"),
         ("", "standard"),
+        # Names with one version number: 5 is later than 4.7.
+        ("claude-sonnet-5", "high"),
+        ("claude-opus-5", "high"),
+        ("claude-fable-5", "high"),
+        # Version 4.0: the long number is a release date, not a minor version.
+        ("claude-opus-4-20250514", "standard"),
+        ("claude-sonnet-4-20250514", "standard"),
     ],
 )
 def test_model_tier(model: str, tier: str) -> None:

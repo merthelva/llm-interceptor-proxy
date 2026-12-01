@@ -9,6 +9,7 @@ import json
 import math
 from asyncio import sleep
 from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import dataclass
 from typing import Literal
 
 import httpx
@@ -91,11 +92,52 @@ class UpstreamUnreachable(JSONResponse):
         )
 
 
-def read_input_tokens(payload: object) -> int | None:
-    """`usage.input_tokens` from a parsed message, or None if it is not there."""
+# With prompt caching the API splits the input into these three, and they do not overlap.
+_INPUT_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+# Inside `usage.cache_creation`: the cache writes again, split by how long the cache lasts.
+_LIFETIME_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+
+
+@dataclass(frozen=True)
+class InputUsage:
+    """The input a reply reports. None means it was not reported, which is not the same as 0."""
+
+    total: int | None = None  # all three kinds together; not a cost, as their prices differ
+    cache_creation: int | None = None  # written to the cache
+    cache_read: int | None = None  # read from the cache
+    # `cache_creation` by cache lifetime. Both numbers, or neither.
+    cache_creation_5m: int | None = None
+    cache_creation_1h: int | None = None
+
+
+def _input_counts(payload: object) -> dict[str, int]:
+    """The input fields that a parsed message or stream event really holds."""
     usage = payload.get("usage") if isinstance(payload, dict) else None
-    tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
-    return tokens if isinstance(tokens, int) else None
+    if not isinstance(usage, dict):
+        return {}
+    counts = {name: usage[name] for name in _INPUT_FIELDS if isinstance(usage.get(name), int)}
+    split = usage.get("cache_creation")
+    if isinstance(split, dict) and all(isinstance(split.get(n), int) for n in _LIFETIME_FIELDS):
+        counts.update({name: split[name] for name in _LIFETIME_FIELDS})
+    return counts
+
+
+def _to_input_usage(counts: dict[str, int]) -> InputUsage:
+    # Without `input_tokens` a total would be only part of the input, so there is none.
+    # Only the three main fields are added: the lifetime split repeats the cache writes.
+    total = sum(counts.get(name, 0) for name in _INPUT_FIELDS) if "input_tokens" in counts else None
+    written = counts.get("cache_creation_input_tokens")
+    five_minutes, one_hour = (counts.get(name) for name in _LIFETIME_FIELDS)
+    # A stream's later totals come without a split. If they have moved on, the earlier split
+    # is out of date, and a wrong split would give a wrong cost.
+    if five_minutes is None or one_hour is None or five_minutes + one_hour != written:
+        five_minutes = one_hour = None
+    return InputUsage(total, written, counts.get("cache_read_input_tokens"), five_minutes, one_hour)
+
+
+def read_input_usage(payload: object) -> InputUsage:
+    """The input usage of a parsed message."""
+    return _to_input_usage(_input_counts(payload))
 
 
 def _parse_json(data: bytes) -> object:
@@ -105,27 +147,35 @@ def _parse_json(data: bytes) -> object:
         return None
 
 
-class _MessageStartReader:
-    """Watches a stream's bytes for the input token count, without changing them."""
+class _StreamUsageReader:
+    """Watches a stream's bytes for the input token counts, without changing them."""
 
     def __init__(self) -> None:
-        self.input_tokens: int | None = None
+        self._counts: dict[str, int] = {}
         self._buffer = b""
-        self._done = False
+
+    @property
+    def usage(self) -> InputUsage:
+        return _to_input_usage(self._counts)
 
     def feed(self, chunk: bytes) -> None:
-        if self._done:
-            return
         # A network chunk can end mid-line, so keep the unfinished tail for next time.
         *lines, self._buffer = (self._buffer + chunk).split(b"\n")
         for line in lines:
+            # A stream has many lines. Only those that can name a usage event are parsed.
             if not line.startswith(b"data:"):
                 continue
+            if b"message_start" not in line and b"message_delta" not in line:
+                continue
             event = _parse_json(line.removeprefix(b"data:"))
-            if isinstance(event, dict) and event.get("type") == "message_start":
-                self.input_tokens = read_input_tokens(event.get("message"))
-                self._done, self._buffer = True, b""
-                return
+            if not isinstance(event, dict):
+                continue
+            # `message_delta` holds running totals, so its fields replace the earlier ones.
+            # A field it leaves out keeps its value.
+            if event.get("type") == "message_start":
+                self._counts.update(_input_counts(event.get("message")))
+            elif event.get("type") == "message_delta":
+                self._counts.update(_input_counts(event))
 
 
 class UpstreamStream(StreamingResponse):
@@ -133,7 +183,7 @@ class UpstreamStream(StreamingResponse):
 
     def __init__(self, upstream: httpx.Response) -> None:
         self._upstream = upstream
-        self._reader = _MessageStartReader()
+        self._reader = _StreamUsageReader()
         self.error: str | None = None
         self.on_close: Callable[[], None] | None = None
         super().__init__(
@@ -144,8 +194,8 @@ class UpstreamStream(StreamingResponse):
         )
 
     @property
-    def input_tokens(self) -> int | None:
-        return self._reader.input_tokens
+    def input_usage(self) -> InputUsage:
+        return self._reader.usage
 
     async def _relay(self) -> AsyncIterator[bytes]:
         try:
