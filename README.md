@@ -268,6 +268,10 @@ gives none, or one that does not add up to the cache writes. These kinds of inpu
 different prices, so the total alone does not show the cost. The free
 `tokens_before` and `tokens_after` counts ignore caching.
 
+`stop_reason` is why a paid reply stopped, such as `end_turn`, `max_tokens` or `refusal`. A
+refusal arrives with HTTP 200, so check this field as well as `upstream_status`. It is empty
+if there was no reply, it gave no reason, or its stream ended before one arrived.
+
 ## What happens to attachments
 
 Only attachments sent as **base64 data** are optimized, including those inside tool results.

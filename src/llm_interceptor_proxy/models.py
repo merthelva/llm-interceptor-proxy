@@ -61,3 +61,6 @@ class RequestRecord(BaseModel):
     # Empty if the reply gave no split, or one that does not add up to that number.
     cache_creation_5m_input_tokens: int | None = None
     cache_creation_1h_input_tokens: int | None = None
+    # Why a paid reply stopped, such as "end_turn" or "refusal". A refusal arrives as HTTP 200.
+    # Empty if there was no reply, it gave no reason, or its stream ended before one arrived.
+    stop_reason: str | None = None
