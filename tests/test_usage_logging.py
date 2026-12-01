@@ -1,4 +1,5 @@
-"""Tests that the request log keeps all input usage when prompt caching is involved.
+"""Tests that the request log keeps all input usage when prompt caching is involved, and
+splits cache writes by how long the cache lasts.
 
 With caching, Anthropic splits input into three numbers. `usage.input_tokens` is only the
 part that was neither written to the cache nor read from it.
@@ -102,3 +103,79 @@ def test_actual_input_tokens_with_caching(
 ) -> None:
     record = send(client, fake, tmp_path, stream, CACHED)
     assert record["actual_input_tokens"] == expected_actual_input_tokens(CACHED)
+
+
+# --- 5-minute and 1-hour cache writes --------------------------------------------------
+# They have different prices. The two numbers are parts of cache_creation_input_tokens.
+
+SPLIT = {"ephemeral_5m_input_tokens": 148, "ephemeral_1h_input_tokens": 100}
+WITH_SPLIT = {**CACHED, "cache_creation": SPLIT}
+
+
+def logged_split(record: dict) -> tuple:
+    """Both fields must be in the log line, even when their values are unknown."""
+    names = ("cache_creation_5m_input_tokens", "cache_creation_1h_input_tokens")
+    assert all(name in record for name in names), "the log line has no cache lifetime fields"
+    return tuple(record[name] for name in names)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_cache_writes_are_logged_by_lifetime_without_being_counted_twice(
+    client: TestClient, fake: respx.MockRouter, tmp_path: Path, stream: bool
+) -> None:
+    record = send(client, fake, tmp_path, stream, WITH_SPLIT)
+    assert logged_split(record) == (148, 100)
+    assert record["cache_creation_input_tokens"] == 248
+    assert record["actual_input_tokens"] == 2060
+
+
+def test_the_split_is_kept_when_later_stream_totals_agree_with_it(
+    client: TestClient, fake: respx.MockRouter, tmp_path: Path
+) -> None:
+    # The later event repeats the totals and, as in the API, has no split.
+    record = send(client, fake, tmp_path, True, WITH_SPLIT, final_usage=CACHED)
+    assert logged_split(record) == (148, 100)
+
+
+def test_a_split_that_later_stream_totals_outgrow_is_unknown(
+    client: TestClient, fake: respx.MockRouter, tmp_path: Path
+) -> None:
+    final = {**CACHED, "cache_creation_input_tokens": 900}
+    record = send(client, fake, tmp_path, True, WITH_SPLIT, final_usage=final)
+    assert logged_split(record) == (None, None)
+    assert record["cache_creation_input_tokens"] == 900
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "breakdown",
+    [
+        None,  # not reported
+        "odd",
+        {"ephemeral_5m_input_tokens": 248},  # one part is missing
+        {"ephemeral_5m_input_tokens": "148", "ephemeral_1h_input_tokens": 100},
+        {"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2},  # not 248 together
+    ],
+)
+def test_a_split_that_cannot_be_trusted_is_unknown(
+    client: TestClient, fake: respx.MockRouter, tmp_path: Path, stream: bool, breakdown: object
+) -> None:
+    usage = CACHED if breakdown is None else {**CACHED, "cache_creation": breakdown}
+    record = send(client, fake, tmp_path, stream, usage)
+    assert logged_split(record) == (None, None)
+    assert record["cache_creation_input_tokens"] == 248  # the total is still logged
+    assert record["actual_input_tokens"] == 2060
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_no_cache_writes_are_logged_as_zero(
+    client: TestClient, fake: respx.MockRouter, tmp_path: Path, stream: bool
+) -> None:
+    usage = {
+        "input_tokens": 40,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+    }
+    record = send(client, fake, tmp_path, stream, usage)
+    assert logged_split(record) == (0, 0)

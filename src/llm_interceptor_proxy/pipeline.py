@@ -610,6 +610,8 @@ def _record_usage(record: RequestRecord, usage: InputUsage) -> None:
     record.actual_input_tokens = usage.total
     record.cache_creation_input_tokens = usage.cache_creation
     record.cache_read_input_tokens = usage.cache_read
+    record.cache_creation_5m_input_tokens = usage.cache_creation_5m
+    record.cache_creation_1h_input_tokens = usage.cache_creation_1h
 
 
 def _save(

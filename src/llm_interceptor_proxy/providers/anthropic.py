@@ -94,6 +94,8 @@ class UpstreamUnreachable(JSONResponse):
 
 # With prompt caching the API splits the input into these three, and they do not overlap.
 _INPUT_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+# Inside `usage.cache_creation`: the cache writes again, split by how long the cache lasts.
+_LIFETIME_FIELDS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,9 @@ class InputUsage:
     total: int | None = None  # all three kinds together; not a cost, as their prices differ
     cache_creation: int | None = None  # written to the cache
     cache_read: int | None = None  # read from the cache
+    # `cache_creation` by cache lifetime. Both numbers, or neither.
+    cache_creation_5m: int | None = None
+    cache_creation_1h: int | None = None
 
 
 def _input_counts(payload: object) -> dict[str, int]:
@@ -110,15 +115,24 @@ def _input_counts(payload: object) -> dict[str, int]:
     usage = payload.get("usage") if isinstance(payload, dict) else None
     if not isinstance(usage, dict):
         return {}
-    return {name: usage[name] for name in _INPUT_FIELDS if isinstance(usage.get(name), int)}
+    counts = {name: usage[name] for name in _INPUT_FIELDS if isinstance(usage.get(name), int)}
+    split = usage.get("cache_creation")
+    if isinstance(split, dict) and all(isinstance(split.get(n), int) for n in _LIFETIME_FIELDS):
+        counts.update({name: split[name] for name in _LIFETIME_FIELDS})
+    return counts
 
 
 def _to_input_usage(counts: dict[str, int]) -> InputUsage:
     # Without `input_tokens` a total would be only part of the input, so there is none.
-    total = sum(counts.values()) if "input_tokens" in counts else None
-    return InputUsage(
-        total, counts.get("cache_creation_input_tokens"), counts.get("cache_read_input_tokens")
-    )
+    # Only the three main fields are added: the lifetime split repeats the cache writes.
+    total = sum(counts.get(name, 0) for name in _INPUT_FIELDS) if "input_tokens" in counts else None
+    written = counts.get("cache_creation_input_tokens")
+    five_minutes, one_hour = (counts.get(name) for name in _LIFETIME_FIELDS)
+    # A stream's later totals come without a split. If they have moved on, the earlier split
+    # is out of date, and a wrong split would give a wrong cost.
+    if five_minutes is None or one_hour is None or five_minutes + one_hour != written:
+        five_minutes = one_hour = None
+    return InputUsage(total, written, counts.get("cache_read_input_tokens"), five_minutes, one_hour)
 
 
 def read_input_usage(payload: object) -> InputUsage:

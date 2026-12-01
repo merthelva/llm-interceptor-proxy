@@ -114,6 +114,8 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
         ("saved_pct", record.saved_pct),
         ("actual_input_tokens", record.actual_input_tokens),
         ("cache_creation_input_tokens", record.cache_creation_input_tokens),
+        ("cache_creation_5m_input_tokens", record.cache_creation_5m_input_tokens),
+        ("cache_creation_1h_input_tokens", record.cache_creation_1h_input_tokens),
         ("cache_read_input_tokens", record.cache_read_input_tokens),
         ("upstream_status", record.upstream_status),
     ]

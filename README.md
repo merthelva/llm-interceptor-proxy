@@ -261,8 +261,11 @@ reached, the proxy returns 502.
 
 In the request log, `actual_input_tokens` is the whole input that a paid reply reports,
 including tokens written to or read from a prompt cache. Those two are also logged as
-`cache_creation_input_tokens` and `cache_read_input_tokens` (empty if not reported). The three
-kinds of input have different prices, so the total alone does not show the cost. The free
+`cache_creation_input_tokens` and `cache_read_input_tokens` (empty if not reported). Cache
+writes are also split into `cache_creation_5m_input_tokens` and
+`cache_creation_1h_input_tokens`, by how long the cache lasts. The split is empty if the reply
+gives none, or one that does not add up to the cache writes. These kinds of input have
+different prices, so the total alone does not show the cost. The free
 `tokens_before` and `tokens_after` counts ignore caching.
 
 ## What happens to attachments
