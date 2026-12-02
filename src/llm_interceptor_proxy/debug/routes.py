@@ -120,6 +120,12 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
         ("upstream_status", record.upstream_status),
         ("stop_reason", record.stop_reason),
     ]
+    if record.cache_warning:
+        rows.append(
+            ("cache_warning", f"{record.cache_warning.level}: {record.cache_warning.message}")
+        )
+    else:
+        rows.append(("cache_warning", None))
     if record.policy.get("count_simple"):
         rows += [
             ("tokens_simple (whole page as simple Markdown)", _count(record.tokens_simple)),

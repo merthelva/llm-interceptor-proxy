@@ -30,6 +30,18 @@ class AttachmentDecision(BaseModel):
     artifacts: list[str] = []
 
 
+class CacheWarning(BaseModel):
+    """The proxy's own changes may have put an earlier cache point out of a marker's reach.
+
+    It cannot see what was cached, so this says "may". See `cache_lookback.py`.
+    """
+
+    level: Literal["all", "recent"]  # "recent": an older point is still within reach
+    lost_point: str  # the latest earlier cache point that is now out of reach
+    kept_point: str | None = None  # the latest older point that is still within reach
+    message: str
+
+
 class RequestRecord(BaseModel):
     request_id: str
     timestamp: str
@@ -64,3 +76,6 @@ class RequestRecord(BaseModel):
     # Why a paid reply stopped, such as "end_turn" or "refusal". A refusal arrives as HTTP 200.
     # Empty if there was no reply, it gave no reason, or its stream ended before one arrived.
     stop_reason: str | None = None
+    # Set when the proxy's own changes may have cost the request its earlier cache. Empty does
+    # not promise a cache hit. See `cache_lookback.py`.
+    cache_warning: CacheWarning | None = None
