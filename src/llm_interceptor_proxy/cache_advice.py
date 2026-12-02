@@ -248,6 +248,17 @@ class PrefixHistory:
         )
 
 
+def _money(saving: float | None) -> str:
+    """A saving, or a cost so far, in words. Never a minus sign, never a rounded-down zero."""
+    if saving is None:
+        return ""
+    amount = abs(saving)
+    shown = "less than $0.0001" if amount < 0.00005 else f"about ${amount:.4f}"
+    if saving >= 0:
+        return f", saving {shown} at today's prices"
+    return f", costing {shown} more until then at today's prices"
+
+
 def _message(ttl: str, basis: str, count: int, size: int, saving: float | None, gap: float) -> str:
     minutes = round(gap / 60)
     if basis == "usage":
@@ -260,14 +271,13 @@ def _message(ttl: str, basis: str, count: int, size: int, saving: float | None, 
         f"The same content of about {size} tokens has now come {count} times within an hour "
         f"(up to {minutes} min apart)."
     )
-    cost = f", about ${saving:.4f} at today's prices" if saving is not None else ""
     if count >= 3 or (ttl == "5m" and count >= 2):
         return (
-            f"{start} A {ttl} cache write would have repaid itself by now{cost}. "
+            f"{start} A {ttl} cache write would have repaid itself by now{_money(saving)}. "
             "The proxy does not add cache markers."
         )
     use = "second" if ttl == "5m" else "third"
     return (
-        f"{start} A {ttl} cache write may repay itself from the {use} use{cost}. "
+        f"{start} A {ttl} cache write may repay itself from the {use} use{_money(saving)}. "
         "The proxy does not add cache markers."
     )
