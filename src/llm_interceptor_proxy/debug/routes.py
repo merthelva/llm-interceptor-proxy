@@ -118,6 +118,7 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
         ("cache_creation_1h_input_tokens", record.cache_creation_1h_input_tokens),
         ("cache_read_input_tokens", record.cache_read_input_tokens),
         ("upstream_status", record.upstream_status),
+        ("stop_reason", record.stop_reason),
     ]
     if record.policy.get("count_simple"):
         rows += [

@@ -140,6 +140,12 @@ def read_input_usage(payload: object) -> InputUsage:
     return _to_input_usage(_input_counts(payload))
 
 
+def read_stop_reason(holder: object) -> str | None:
+    """Why a reply stopped, from a parsed message or from a stream's `delta`."""
+    reason = holder.get("stop_reason") if isinstance(holder, dict) else None
+    return reason if isinstance(reason, str) else None
+
+
 def _parse_json(data: bytes) -> object:
     try:
         return json.loads(data)
@@ -147,11 +153,13 @@ def _parse_json(data: bytes) -> object:
         return None
 
 
-class _StreamUsageReader:
-    """Watches a stream's bytes for the input token counts, without changing them."""
+class _StreamReplyReader:
+    """Watches a stream's bytes for the input token counts and the stop reason, without
+    changing them."""
 
     def __init__(self) -> None:
         self._counts: dict[str, int] = {}
+        self.stop_reason: str | None = None
         self._buffer = b""
 
     @property
@@ -162,7 +170,7 @@ class _StreamUsageReader:
         # A network chunk can end mid-line, so keep the unfinished tail for next time.
         *lines, self._buffer = (self._buffer + chunk).split(b"\n")
         for line in lines:
-            # A stream has many lines. Only those that can name a usage event are parsed.
+            # A stream has many lines. Only those that can name a wanted event are parsed.
             if not line.startswith(b"data:"):
                 continue
             if b"message_start" not in line and b"message_delta" not in line:
@@ -176,6 +184,7 @@ class _StreamUsageReader:
                 self._counts.update(_input_counts(event.get("message")))
             elif event.get("type") == "message_delta":
                 self._counts.update(_input_counts(event))
+                self.stop_reason = read_stop_reason(event.get("delta")) or self.stop_reason
 
 
 class UpstreamStream(StreamingResponse):
@@ -183,7 +192,7 @@ class UpstreamStream(StreamingResponse):
 
     def __init__(self, upstream: httpx.Response) -> None:
         self._upstream = upstream
-        self._reader = _StreamUsageReader()
+        self._reader = _StreamReplyReader()
         self.error: str | None = None
         self.on_close: Callable[[], None] | None = None
         super().__init__(
@@ -196,6 +205,10 @@ class UpstreamStream(StreamingResponse):
     @property
     def input_usage(self) -> InputUsage:
         return self._reader.usage
+
+    @property
+    def stop_reason(self) -> str | None:
+        return self._reader.stop_reason
 
     async def _relay(self) -> AsyncIterator[bytes]:
         try:
