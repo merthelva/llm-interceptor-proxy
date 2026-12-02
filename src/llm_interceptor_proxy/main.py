@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from llm_interceptor_proxy.cache_advice import PrefixHistory
 from llm_interceptor_proxy.debug.routes import router as debug_router
 from llm_interceptor_proxy.job_process import JobRunner
 from llm_interceptor_proxy.pipeline import handle_messages
@@ -64,6 +65,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.config = config
         app.state.storage = Storage()  # logs/ and debug/ in the folder the server runs from
         app.state.job_runner = JobRunner()  # shared, so the process limit covers all requests
+        app.state.prefix_history = PrefixHistory()  # hashes and times only, lost on restart
         app.state.adapter = AnthropicAdapter(
             client,
             api_key=settings.proxy_anthropic_key.get_secret_value(),
@@ -130,5 +132,12 @@ async def messages(request: Request) -> Response:
 
     state = request.app.state
     return await handle_messages(
-        body, headers, policy, state.adapter, state.config, state.storage, state.job_runner
+        body,
+        headers,
+        policy,
+        state.adapter,
+        state.config,
+        state.storage,
+        state.job_runner,
+        state.prefix_history,
     )

@@ -275,6 +275,9 @@ if there was no reply, it gave no reason, or its stream ended before one arrived
 `cache_warning` is empty, or says that the proxy's own changes may have cost the request its
 earlier prompt cache. See [PDFs](#pdfs) for what it checks and how it can be wrong.
 
+`cache_advice` is empty, or says that the same large content came back often enough that a
+cache write may have repaid itself. See [Caching advice](#caching-advice).
+
 ## What happens to attachments
 
 Only attachments sent as **base64 data** are optimized, including those inside tool results.
@@ -350,6 +353,33 @@ count-only mode, and it never changes the request. **It says "may", and it can b
 
 On pages sent as text only, pictures under 2% of the page and drawings made of fewer than 200
 shapes are **not sent**.
+
+#### Caching advice
+
+`cache_advice` (log and debug page) says when content that keeps coming back would have repaid
+a prompt-cache write. The proxy never adds a cache marker: it only advises.
+
+- **How it recognises repeats:** a keyed hash of everything before each place where a cache
+  entry could end (tools, system prompt, each earlier message, and the last message without its
+  final block, which is the new question). Only hashes and times are kept, in memory, with a
+  random key per run, so nothing survives a restart. The log shows 8 characters of one hash.
+- **The rule:** with gaps over 5 minutes a 5m cache is never read, so it only costs 1.25 times
+  the input price on every use. A 1h cache costs 2 times once, then about 0.05 to 0.1 times per
+  read, so it wins from the third use. With gaps of 4 minutes or less a 5m cache wins from the
+  second. Gaps over 55 minutes give no advice. Content under about 1,024 tokens gets none.
+- **Prices** are in `cache_advice.py`, dated 2026-12-02, from Anthropic's pricing page: Sonnet
+  5.5, and Haiku 5.5 (higher prices over 100,000 input tokens). Other models get the advice
+  without dollar figures.
+- **Only answered requests count.** Count-only requests and requests that got an error are not
+  sightings, because nothing was cached by them.
+- **It says "may", and it can be wrong:**
+  - **Size is rough.** The real count is for the whole request, shared out by the length of what
+    was sent. Images count more by length than by tokens.
+  - **False alarms:** the third use may never come, which costs one extra write. Parallel
+    requests can both write.
+  - **Misses:** the first use cannot be predicted, and a restart forgets everything.
+  - Reuse near 60 minutes is unproven, hence the margins of 4 and 55 minutes.
+  - Whether a refused reply is billed, or writes a cache entry, is unproven.
 
 #### The row-order check
 
@@ -688,11 +718,11 @@ There was no check in the same run that the count changes when page content chan
 
 This project works with the **Anthropic API only**. Support for other providers is not planned.
 
-None of this is built. In order of priority:
+Built: advice on prompt caching for large, stable blocks (see [Caching advice](#caching-advice)
+and `cache_warning` under [PDFs](#pdfs)). Not built, in order of priority:
 
-1. Advice on prompt caching for large, stable blocks.
-2. A comparison with Anthropic's server-side `web_fetch` tool.
-3. Optional local OCR (Tesseract) for scanned pages, only if a trial on real scans shows it is
+1. A comparison with Anthropic's server-side `web_fetch` tool.
+2. Optional local OCR (Tesseract) for scanned pages, only if a trial on real scans shows it is
    worth it.
 
 Also possible later: running in Docker, and sending only the annotated pages of a PDF as

@@ -42,6 +42,21 @@ class CacheWarning(BaseModel):
     message: str
 
 
+class CacheAdvice(BaseModel):
+    """A block that came back often enough that caching it may have repaid its write cost.
+
+    Advice only: the proxy never adds a cache marker. See `cache_advice.py`.
+    """
+
+    ttl: Literal["5m", "1h"]  # the cache lifetime that would fit the gaps between uses
+    basis: Literal["repeats", "usage"]  # inferred from repeats, or seen in the reply's usage
+    fingerprint: str  # 8 hex characters of a keyed hash: it says nothing about the content
+    sightings: int  # times this content was sent within the last hour, this one included
+    est_tokens: int  # a rough size of the repeated content
+    saving_usd: float | None = None  # at the current number of sightings. None: price unknown
+    message: str
+
+
 class RequestRecord(BaseModel):
     request_id: str
     timestamp: str
@@ -79,3 +94,6 @@ class RequestRecord(BaseModel):
     # Set when the proxy's own changes may have cost the request its earlier cache. Empty does
     # not promise a cache hit. See `cache_lookback.py`.
     cache_warning: CacheWarning | None = None
+    # Set when the same large content came back often enough that caching it may have paid.
+    # Empty is not a verdict. See `cache_advice.py`.
+    cache_advice: CacheAdvice | None = None

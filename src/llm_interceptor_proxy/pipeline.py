@@ -15,6 +15,7 @@ from datetime import datetime
 from PIL import UnidentifiedImageError
 from starlette.responses import JSONResponse, Response
 
+from llm_interceptor_proxy.cache_advice import PrefixHistory
 from llm_interceptor_proxy.cache_lookback import find_cache_warning
 from llm_interceptor_proxy.job_process import Budget, JobError, JobRunner
 from llm_interceptor_proxy.models import AttachmentDecision, Metrics, RequestRecord
@@ -640,6 +641,17 @@ def _save(
         logger.warning("%s: could not write debug files: %r", record.request_id, error)
 
 
+def _advise(record: RequestRecord, history: PrefixHistory | None, sent: dict) -> None:
+    """Add caching advice to a request that was answered. Advice only: a bug in it must never
+    fail the request, and requests that never reached Anthropic cached nothing."""
+    if history is None or record.count_only or record.upstream_status != 200:
+        return
+    try:
+        record.cache_advice = history.advise(sent, record)
+    except Exception as error:
+        record.errors.append(f"cache advice: {_error_reason(error)}")
+
+
 async def handle_messages(
     body: dict,
     headers: dict,
@@ -648,6 +660,7 @@ async def handle_messages(
     config: AppConfig,
     storage: Storage,
     runner: JobRunner,
+    history: PrefixHistory | None = None,
 ) -> Response:
     """`headers` must have lower-case names. `policy` and `body` are already validated."""
     original = copy.deepcopy(body)  # exactly what the client sent
@@ -720,6 +733,7 @@ async def handle_messages(
 
     def finish() -> None:
         record.timings_ms["upstream_ms"] = _elapsed_ms(started)
+        _advise(record, history, working)  # after the usage is known
         _save(record, storage, config, original, working, outputs)
 
     if isinstance(response, UpstreamStream):

@@ -126,6 +126,10 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
         )
     else:
         rows.append(("cache_warning", None))
+    advice = record.cache_advice
+    rows.append(
+        ("cache_advice", f"{advice.ttl} ({advice.basis}): {advice.message}" if advice else None)
+    )
     if record.policy.get("count_simple"):
         rows += [
             ("tokens_simple (whole page as simple Markdown)", _count(record.tokens_simple)),
