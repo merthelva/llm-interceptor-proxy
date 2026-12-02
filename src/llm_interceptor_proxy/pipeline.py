@@ -15,6 +15,7 @@ from datetime import datetime
 from PIL import UnidentifiedImageError
 from starlette.responses import JSONResponse, Response
 
+from llm_interceptor_proxy.cache_lookback import find_cache_warning
 from llm_interceptor_proxy.job_process import Budget, JobError, JobRunner
 from llm_interceptor_proxy.models import AttachmentDecision, Metrics, RequestRecord
 from llm_interceptor_proxy.optimizers.image import ImageResult, optimize_image
@@ -681,6 +682,10 @@ async def handle_messages(
     # happens to them (it counts against the request's image limits, for example).
     await _add_web(record, policy, adapter, config, baseline, working, outputs, runner, simple)
     record.timings_ms["optimize_ms"] = _elapsed_ms(started)
+    try:  # a warning is only advice: a bug in it must never fail the request
+        record.cache_warning = find_cache_warning(original, working)
+    except Exception as error:
+        record.errors.append(f"cache warning: {_error_reason(error)}")
 
     if config.general.count_tokens:
         started = time.perf_counter()

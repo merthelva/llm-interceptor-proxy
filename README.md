@@ -272,6 +272,9 @@ different prices, so the total alone does not show the cost. The free
 refusal arrives with HTTP 200, so check this field as well as `upstream_status`. It is empty
 if there was no reply, it gave no reason, or its stream ended before one arrived.
 
+`cache_warning` is empty, or says that the proxy's own changes may have cost the request its
+earlier prompt cache. See [PDFs](#pdfs) for what it checks and how it can be wrong.
+
 ## What happens to attachments
 
 Only attachments sent as **base64 data** are optimized, including those inside tool results.
@@ -317,6 +320,33 @@ new pictures would take a request past 20 images, the PDF is kept whole when ano
 a side over 3000 px or cannot be measured (such as one given by URL). So an image added later
 in a conversation can change how an earlier PDF is sent. A prompt cache then cannot be reused
 from that point on.
+
+**Extra blocks can cause a cache miss.** The proxy turns one PDF block into several: text, and
+a block for each picture. From a cache marker, Anthropic checks at most 20 positions, counting
+the marker's own block, for something an earlier request cached. The new blocks can push that
+earlier entry out of reach, so it is written again instead of read. In one test with
+`claude-haiku-5-5`, a generated 12-page PDF became 25 blocks, and a request with one marker at
+its end did not read the earlier cache, although it could still be read. In a matching request,
+a second marker where the earlier cached text ended got it read again. With a 5-page PDF
+(11 blocks) it was read. The exact limit was not tested. If you use caching, keep a marker
+where the earlier cached content ends (Anthropic allows four markers). The proxy never adds
+markers.
+
+**The cache warning.** The proxy cannot see what was cached earlier. It looks at the places
+where an earlier request most likely ended a cache entry: the end of the tools, the end of the
+system prompt, and the end of each earlier user message. If your markers could reach the latest
+of these in the request as you sent it, but cannot in the one the proxy sends, it records
+`cache_warning` in the log and on the debug page. Its level is `all` (no earlier point is in
+reach) or `recent` (the latest is lost, an older one is still in reach). It also works in
+count-only mode, and it never changes the request. **It says "may", and it can be wrong:**
+
+- **False alarms:** a first request with a system prompt and a large PDF can warn before
+  anything was cached. `recent` can warn about a point that was never cached.
+- **Misses:** an earlier entry that your app cached at a place not listed above, such as the
+  middle of a message, is not checked. Blocks inside a tool result are not counted separately,
+  because Anthropic does not say how they count, so a PDF in a tool result could cause a miss
+  that is not warned about.
+- An empty `cache_warning` does **not** promise a cache hit.
 
 On pages sent as text only, pictures under 2% of the page and drawings made of fewer than 200
 shapes are **not sent**.
