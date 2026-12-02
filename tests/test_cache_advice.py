@@ -347,3 +347,27 @@ def test_a_follow_up_turn_finds_the_turn_before_it(history: PrefixHistory, clock
     ]
     advice = whole(history.advise(second, record()))
     assert advice.est_tokens >= 1024 and advice.sightings == 2
+
+
+# --- how the money is worded (found in the first paid check: "about $-0.0001") --------------
+
+
+def test_a_cost_so_far_is_worded_as_a_cost_not_as_minus_dollars(
+    history: PrefixHistory, clock: Clock
+) -> None:
+    message = whole(send_all(history, clock, [10])).message  # 2 uses: 1h has not repaid yet
+    assert "$-" not in message
+    assert re.search(r"cost(ing)? about \$0\.\d{4} more", message), message
+
+
+def test_a_saving_is_named_as_a_saving(history: PrefixHistory, clock: Clock) -> None:
+    message = whole(send_all(history, clock, [10, 20])).message
+    assert re.search(r"saving about \$0\.\d{4}", message), message
+
+
+def test_an_amount_too_small_to_show_is_not_shown_as_zero(
+    history: PrefixHistory, clock: Clock
+) -> None:
+    # About 1,100 tokens on Haiku after 2 uses: the 1h write costs a thousandth of a cent more.
+    message = whole(send_all(history, clock, [10], model=HAIKU, tokens=1100)).message
+    assert "$0.0000" not in message and "less than $0.0001" in message, message

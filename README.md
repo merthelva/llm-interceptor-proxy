@@ -380,6 +380,16 @@ a prompt-cache write. The proxy never adds a cache marker: it only advises.
   - **Misses:** the first use cannot be predicted, and a restart forgets everything.
   - Reuse near 60 minutes is unproven, hence the margins of 4 and 55 minutes.
   - Whether a refused reply is billed, or writes a cache entry, is unproven.
+- **Checked once with paid calls (December 2026, Haiku 5.5, about $0.003).** A generated English
+  text block of 5,337 tokens was sent three times without a cache marker, 6 minutes apart: the
+  advice stayed silent the first time and spoke the second and third times. The same kind of
+  block, sent three times with a 1h marker, wrote the cache once and read it 6 and 12 minutes
+  later, and the advice stayed silent. The saving the advice predicted for three uses was
+  $0.000423, and the real saving from the usage figures was $0.000419. The advice's size
+  estimate was 5,290 tokens against 5,325 really cached (-0.7%).
+  **This proves little:** one run, text only, and the block was 99.5% of the request, so a size
+  estimate shared out by length could hardly miss. PDFs and images, Sonnet 5.5, reuse near 60
+  minutes and refusals have not been tested.
 
 #### The row-order check
 
