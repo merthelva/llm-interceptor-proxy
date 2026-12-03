@@ -485,7 +485,7 @@ What it showed:
 
 A follow-up on the article ("In what year was Kinver Brewery established?"), measured
 **before** the proxy added pages from earlier messages again (see Web pages above). The first
-row is what that change fixes; it has not been re-measured with a paid run:
+row is what that change fixes (see the check after the table):
 
 | Follow-up | Input tokens | Right answer? |
 |---|---|---|
@@ -493,6 +493,14 @@ row is what that change fixes; it has not been re-measured with a paid run:
 | Proxy, link repeated | 6,866 | Yes (the page was downloaded again) |
 | Tool, filtering off | 11,266 | Yes (the page was still in the conversation) |
 | Tool, filtering on | 26,295 | Yes, but it fetched the page again |
+
+A paid check after that change (Haiku 5.5, the same article, automatic 1-hour cache):
+turn 1 wrote 6,782 tokens to the cache; the follow-up without the link got the page back
+(`reused`), **read all 6,782 tokens from the cache** and answered correctly, for $0.00008
+instead of about $0.00068 at the normal input price. A control without earlier pages read
+nothing from the cache. That control also answered the brewery year correctly without the
+page, while an earlier run without it had guessed wrong, so this question does not show that
+the answer needed the page; the cache result does not depend on it.
 
 **What this does not prove:** it is one run on six pages, so it is an example, not a
 statistic. Sonnet was not tested. Neither way can read pages that need JavaScript, and what a
