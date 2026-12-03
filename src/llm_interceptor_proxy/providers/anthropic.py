@@ -140,6 +140,27 @@ def read_input_usage(payload: object) -> InputUsage:
     return _to_input_usage(_input_counts(payload))
 
 
+def _server_tool_counts(payload: object) -> dict[str, int]:
+    """The usable counts in `usage.server_tool_use`, such as `web_fetch_requests`: how often a
+    tool that runs at Anthropic ran. Any whole, non-negative number is kept, so a new tool
+    needs no change here."""
+    usage = payload.get("usage") if isinstance(payload, dict) else None
+    counts = usage.get("server_tool_use") if isinstance(usage, dict) else None
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        name: value
+        for name, value in counts.items()
+        # A bool is an int in Python, but true is not a count.
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    }
+
+
+def read_server_tool_use(payload: object) -> dict[str, int] | None:
+    """The server-tool counts of a parsed message. None means none were reported."""
+    return _server_tool_counts(payload) or None
+
+
 def read_stop_reason(holder: object) -> str | None:
     """Why a reply stopped, from a parsed message or from a stream's `delta`."""
     reason = holder.get("stop_reason") if isinstance(holder, dict) else None
@@ -159,12 +180,17 @@ class _StreamReplyReader:
 
     def __init__(self) -> None:
         self._counts: dict[str, int] = {}
+        self._server_tools: dict[str, int] = {}
         self.stop_reason: str | None = None
         self._buffer = b""
 
     @property
     def usage(self) -> InputUsage:
         return _to_input_usage(self._counts)
+
+    @property
+    def server_tool_use(self) -> dict[str, int] | None:
+        return dict(self._server_tools) or None
 
     def feed(self, chunk: bytes) -> None:
         # A network chunk can end mid-line, so keep the unfinished tail for next time.
@@ -182,8 +208,10 @@ class _StreamReplyReader:
             # A field it leaves out keeps its value.
             if event.get("type") == "message_start":
                 self._counts.update(_input_counts(event.get("message")))
+                self._server_tools.update(_server_tool_counts(event.get("message")))
             elif event.get("type") == "message_delta":
                 self._counts.update(_input_counts(event))
+                self._server_tools.update(_server_tool_counts(event))
                 self.stop_reason = read_stop_reason(event.get("delta")) or self.stop_reason
 
 
@@ -209,6 +237,10 @@ class UpstreamStream(StreamingResponse):
     @property
     def stop_reason(self) -> str | None:
         return self._reader.stop_reason
+
+    @property
+    def server_tool_use(self) -> dict[str, int] | None:
+        return self._reader.server_tool_use
 
     async def _relay(self) -> AsyncIterator[bytes]:
         try:

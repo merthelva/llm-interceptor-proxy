@@ -272,6 +272,11 @@ different prices, so the total alone does not show the cost. The free
 refusal arrives with HTTP 200, so check this field as well as `upstream_status`. It is empty
 if there was no reply, it gave no reason, or its stream ended before one arrived.
 
+`server_tool_use` is how often tools that run at Anthropic ran, copied from the reply, such as
+`{"web_fetch_requests": 1}`. These are counts of tool runs, not tokens: Anthropic bills a
+fetched page as normal input, so it is already in the input numbers above. It is empty if
+there was no reply or the reply reported no usable count.
+
 `cache_warning` is empty, or says that the proxy's own changes may have cost the request its
 earlier prompt cache. See [PDFs](#pdfs) for what it checks and how it can be wrong.
 

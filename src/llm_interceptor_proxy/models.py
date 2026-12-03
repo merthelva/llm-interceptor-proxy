@@ -91,6 +91,10 @@ class RequestRecord(BaseModel):
     # Why a paid reply stopped, such as "end_turn" or "refusal". A refusal arrives as HTTP 200.
     # Empty if there was no reply, it gave no reason, or its stream ended before one arrived.
     stop_reason: str | None = None
+    # How often tools that run at Anthropic ran, from a paid reply's `usage.server_tool_use`,
+    # such as {"web_fetch_requests": 1}. These are counts of tool runs, not tokens: Anthropic's
+    # docs bill a fetched page as normal input. Empty if there was no reply or no usable count.
+    server_tool_use: dict[str, int] | None = None
     # Set when the proxy's own changes may have cost the request its earlier cache. Empty does
     # not promise a cache hit. See `cache_lookback.py`.
     cache_warning: CacheWarning | None = None
