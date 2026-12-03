@@ -483,7 +483,9 @@ What it showed:
   It downloads and extracts the page itself, and counts tokens, before it sends.
 - In money the gap is small: each question cost $0.0007 to $0.0031.
 
-A follow-up on the article ("In what year was Kinver Brewery established?"):
+A follow-up on the article ("In what year was Kinver Brewery established?"), measured
+**before** the proxy added pages from earlier messages again (see Web pages above). The first
+row is what that change fixes; it has not been re-measured with a paid run:
 
 | Follow-up | Input tokens | Right answer? |
 |---|---|---|
