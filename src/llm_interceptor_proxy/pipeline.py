@@ -35,6 +35,7 @@ from llm_interceptor_proxy.providers.anthropic import (
     UpstreamStream,
     UpstreamUnreachable,
     read_input_usage,
+    read_server_tool_use,
     read_stop_reason,
 )
 from llm_interceptor_proxy.providers.base import (
@@ -743,6 +744,7 @@ async def handle_messages(
         def finish_stream() -> None:
             _record_usage(record, stream.input_usage)
             record.stop_reason = stream.stop_reason
+            record.server_tool_use = stream.server_tool_use
             if stream.error:
                 record.errors.append(stream.error)
             finish()
@@ -759,5 +761,6 @@ async def handle_messages(
             payload = None
         _record_usage(record, read_input_usage(payload))
         record.stop_reason = read_stop_reason(payload)
+        record.server_tool_use = read_server_tool_use(payload)
         finish()
     return response

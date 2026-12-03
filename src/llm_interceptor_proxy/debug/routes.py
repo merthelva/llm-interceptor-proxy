@@ -119,6 +119,7 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
         ("cache_read_input_tokens", record.cache_read_input_tokens),
         ("upstream_status", record.upstream_status),
         ("stop_reason", record.stop_reason),
+        ("server_tool_use", _server_tools(record.server_tool_use)),
     ]
     if record.cache_warning:
         rows.append(
@@ -136,6 +137,13 @@ def _summary(record: RequestRecord) -> list[tuple[str, object]]:
             ("tokens_simple_note", record.tokens_simple_note),
         ]
     return rows
+
+
+def _server_tools(counts: dict[str, int] | None) -> str | None:
+    """Such as "web_fetch_requests: 1", in a fixed order."""
+    if not counts:
+        return None
+    return ", ".join(f"{name}: {value}" for name, value in sorted(counts.items()))
 
 
 def _image_rows(storage: Storage, record: RequestRecord) -> list[dict]:
