@@ -145,7 +145,7 @@ def test_only_the_first_different_urls_are_used() -> None:
     assert find_urls(written, 3) == [f"https://a.test/{n}" for n in (1, 2, 3)]
 
 
-def test_only_text_of_the_last_user_message_is_searched(
+def test_only_the_users_own_text_is_searched(
     client: TestClient, fake: respx.MockRouter, site: dict, in_process: None
 ) -> None:
     body = {
@@ -165,7 +165,9 @@ def test_only_text_of_the_last_user_message_is_searched(
         ],
     }
     send(client, body)
-    assert site["asked"] == [URL]
+    # An earlier user message counts too: its page is added again (see test_web_follow_up.py).
+    # The system prompt, the assistant and tool results never do.
+    assert sorted(site["asked"]) == sorted(["https://old.test/", URL])
 
 
 @pytest.mark.parametrize(

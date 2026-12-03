@@ -23,3 +23,4 @@ my_cases/
 # Local settings of the Claude Code tool.
 .claude/
 .DS_Store
+cache/

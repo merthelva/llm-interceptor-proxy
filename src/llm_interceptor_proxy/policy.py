@@ -54,6 +54,8 @@ class WebLevelConfig(_Frozen):
     max_urls: int = 3
     max_page_tokens: int = 20000
     max_images: int = 2
+    # Pages from earlier user messages added again on a follow-up, newest first. 0: none.
+    max_earlier_pages: int = Field(default=5, ge=0)
 
 
 class LevelConfig(_Frozen):
@@ -99,6 +101,8 @@ class WebFetchConfig(_Frozen):
     # For reading one downloaded page (not for web PDFs, which use the [pdf] limit).
     time_limit_s: float = Field(default=60, gt=0, allow_inf_nan=False)  # running time
     memory_limit_mb: int = Field(default=1500, gt=0)  # per process; checked about every 0.1 s
+    # How long a page added to a message is kept for later turns, after its last use. 0: off.
+    page_memory_s: float = Field(default=3600, ge=0, allow_inf_nan=False)
 
 
 class AppConfig(_Frozen):

@@ -429,10 +429,26 @@ class AnthropicAdapter:
                 found = message
         return found
 
+    def user_message_indexes(self, body: dict) -> list[int]:
+        """Where the user messages are in `messages`, oldest first."""
+        return [i for i, m in _dicts(body.get("messages")) if m.get("role") == "user"]
+
+    def _user_message(self, body: dict, index: int | None) -> dict | None:
+        if index is None:
+            return self._last_user_message(body)
+        messages = body.get("messages")
+        message = messages[index] if isinstance(messages, list) else None
+        return message if isinstance(message, dict) and message.get("role") == "user" else None
+
     def last_user_text(self, body: dict) -> str:
         """What the user wrote in their latest message. Tool results are not included, so a
         link inside a tool's output is never fetched."""
-        message = self._last_user_message(body)
+        return self.user_text(body, None)
+
+    def user_text(self, body: dict, index: int | None) -> str:
+        """What the user wrote in one message (the latest if `index` is None), without tool
+        results."""
+        message = self._user_message(body, index)
         content = message.get("content") if message else None
         if isinstance(content, str):
             return content
@@ -446,7 +462,17 @@ class AnthropicAdapter:
         """Add `parts` after everything already in the latest user message."""
         self._append_blocks(body, [_to_block(part) for part in parts])
 
-    def append_pdf(self, body: dict, data: bytes, title: str) -> AttachmentRef:
+    def append_to_user_message(self, body: dict, index: int | None, parts: list[Part]) -> None:
+        """Add `parts` after everything already in one user message (the latest if None)."""
+        self._append_blocks(body, [_to_block(part) for part in parts], index)
+
+    def append_blocks(self, body: dict, index: int, blocks: list[dict]) -> None:
+        """Add ready-made blocks after everything already in one user message."""
+        self._append_blocks(body, blocks, index)
+
+    def append_pdf(
+        self, body: dict, data: bytes, title: str, index: int | None = None
+    ) -> AttachmentRef:
         """Add a PDF as a document block, and say where it is."""
         block = {
             "type": "document",
@@ -457,21 +483,21 @@ class AnthropicAdapter:
             },
             "title": title,
         }
-        message = self._append_blocks(body, [block])
+        message = self._append_blocks(body, [block], index)
         # `is`, not `==`: two messages can look the same, like `===` on objects.
-        index = next(i for i, item in _dicts(body["messages"]) if item is message)
-        return AttachmentRef("pdf", (index, len(message["content"]) - 1), block)
+        found = next(i for i, item in _dicts(body["messages"]) if item is message)
+        return AttachmentRef("pdf", (found, len(message["content"]) - 1), block)
 
-    def _append_blocks(self, body: dict, blocks: list[dict]) -> dict:
-        message = self._last_user_message(body)
+    def _append_blocks(self, body: dict, blocks: list[dict], index: int | None = None) -> dict:
+        message = self._user_message(body, index)
         if message is None:
-            raise ValueError("the request has no user message")
+            raise ValueError("the request has no such user message")
         content = message.get("content")
         if isinstance(content, str):
             # An empty text block is not accepted by the API, so empty text is dropped.
             content = [{"type": "text", "text": content}] if content else []
         elif not isinstance(content, list):
-            raise ValueError("the last user message has no usable content")
+            raise ValueError("the user message has no usable content")
         message["content"] = [*content, *blocks]
         return message
 
