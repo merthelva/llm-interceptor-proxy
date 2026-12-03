@@ -432,6 +432,61 @@ from what was sent before, so a prompt cache cannot be reused from that message 
 about the page again, put its link in your new message. It is then downloaded again, and may
 have changed.
 
+### Compared with Anthropic's `web_fetch` tool
+
+A paid check on 2026-12-03, with **Claude Haiku 5.5 only** (effort `low`, prices of
+2026-12-02), asked the same short-answer question about one page in four ways:
+
+- **A**: through the proxy, with `X-Optimize-Web: true`;
+- **B**: with the tool `web_fetch_20260318`, dynamic filtering off
+  (`allowed_callers: ["direct"]`);
+- **C**: with the same tool, dynamic filtering on (the default).
+- A **control** asked without any page. It never gave the right answer, so each question
+  really needed its page. A first docs question was replaced, because the model knew it.
+
+Both tool arms used `use_cache: false` and `max_content_tokens: 20000`, the proxy's page limit
+in `balanced`. Every answer was checked against a fact copied from the page, and the proxy's
+log was checked against Anthropic's usage after every request.
+
+| Page | A input tokens | B input tokens | C input tokens |
+|---|---|---|---|
+| Article (Wikipedia, Kinver) | **6,797** | 12,539 | 11,211 |
+| Docs (Python 3.13 `tarfile`) | 16,184 | 29,994 | **14,919** |
+| Table (Wikipedia, tallest buildings in Hamburg) | **9,228** | 10,982 | 10,800 |
+| Images (Wikipedia, Hastings Pier, answer in a caption) | **8,791** | 13,685 | 13,262 |
+| Turkish (tr.wikipedia, 2 pages) | 10,379 / 12,419 | could not fetch | could not fetch |
+
+What it showed:
+
+- **All three ways answered every question correctly** when the page was fetched.
+- **The proxy sent the fewest input tokens on 3 of 4 pages.** The tool itself costs about
+  6,100 input tokens: that is what one request cost when every fetch failed. So on a short
+  page, most of the gap is that fixed cost, not better text extraction.
+- **Dynamic filtering beat the proxy on the long docs page** (14,919 against 16,184), and
+  roughly halved B there. On the other pages it saved little.
+- **The tool could not fetch some pages the proxy could.** It reported `url_not_accessible`
+  for Wikipedia permanent links (`/w/index.php?...&oldid=`, which Wikipedia's `robots.txt`
+  closes to automated fetchers) and for every tr.wikipedia page tried, with and without
+  Turkish letters in the link. The proxy does not read `robots.txt`.
+- **The proxy was slower**: 3.1 to 6.7 s, against 1.3 to 2.0 s for B and 3.7 to 4.7 s for C.
+  It downloads and extracts the page itself, and counts tokens, before it sends.
+- In money the gap is small: each question cost $0.0007 to $0.0031.
+
+A follow-up on the article ("In what year was Kinver Brewery established?"):
+
+| Follow-up | Input tokens | Right answer? |
+|---|---|---|
+| Proxy, link not repeated | 119 | No: no page was added, and the model guessed |
+| Proxy, link repeated | 6,866 | Yes (the page was downloaded again) |
+| Tool, filtering off | 11,266 | Yes (the page was still in the conversation) |
+| Tool, filtering on | 26,295 | Yes, but it fetched the page again |
+
+**What this does not prove:** it is one run on six pages, so it is an example, not a
+statistic. Sonnet was not tested. Neither way can read pages that need JavaScript, and what a
+picture shows was not tested: the image answer was also in the caption text. Costs are
+calculated from usage, not taken from the bill. The reason the Turkish pages failed is not
+known. Anthropic's fetch cache was switched off.
+
 ## Settings: optimizer.toml
 
 **Restart the proxy after changing this file.** Priority: request header, then this file, then
@@ -734,10 +789,11 @@ There was no check in the same run that the count changes when page content chan
 This project works with the **Anthropic API only**. Support for other providers is not planned.
 
 Built: advice on prompt caching for large, stable blocks (see [Caching advice](#caching-advice)
-and `cache_warning` under [PDFs](#pdfs)). Not built, in order of priority:
+and `cache_warning` under [PDFs](#pdfs)), and a paid comparison with Anthropic's server-side
+`web_fetch` tool (see [Compared with Anthropic's `web_fetch` tool](#compared-with-anthropics-web_fetch-tool)).
+Not built:
 
-1. A comparison with Anthropic's server-side `web_fetch` tool.
-2. Optional local OCR (Tesseract) for scanned pages, only if a trial on real scans shows it is
+1. Optional local OCR (Tesseract) for scanned pages, only if a trial on real scans shows it is
    worth it.
 
 Also possible later: running in Docker, and sending only the annotated pages of a PDF as
