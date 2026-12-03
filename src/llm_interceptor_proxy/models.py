@@ -21,7 +21,8 @@ class AttachmentDecision(BaseModel):
 
     id: str
     kind: Literal["image", "pdf", "web"]
-    action: Literal["optimized", "passthrough", "skipped", "error"]
+    # "reused": added again from the page memory, see `page_memory.py`.
+    action: Literal["optimized", "passthrough", "skipped", "error", "reused"]
     reason: str
     before: Metrics
     after: Metrics

@@ -6,9 +6,11 @@ JS analogy: the service function a Route Handler calls once its input has been v
 import asyncio
 import base64
 import copy
+import itertools
 import json
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
@@ -28,6 +30,7 @@ from llm_interceptor_proxy.optimizers.web import (
     prepare_pages,
     wrapper_attribute,
 )
+from llm_interceptor_proxy.page_memory import PageMemory, SavedPages, memory_key
 from llm_interceptor_proxy.policy import AppConfig, EffectivePolicy, ImageConfig
 from llm_interceptor_proxy.providers.anthropic import (
     AnthropicAdapter,
@@ -403,6 +406,7 @@ def _add_text_page(
     baseline: dict,
     working: dict,
     simple: _SimpleVersion | None,
+    index: int | None = None,
 ) -> AttachmentDecision:
     assert page.sent_text is not None and page.before_text is not None
     images = page.images
@@ -444,13 +448,13 @@ def _add_text_page(
         + sum(image.result.est_tokens for image in images),
     )
     # Both or neither: a page only in "Before" would look like a saving.
-    adapter.append_to_last_user_message(baseline, [TextPart(page.before_text)])
-    adapter.append_to_last_user_message(working, parts)
+    adapter.append_to_user_message(baseline, index, [TextPart(page.before_text)])
+    adapter.append_to_user_message(working, index, parts)
     if simple is not None:
         if page.simple_text is None:
             simple.problems.append(f"{web_id}: the whole page could not be converted")
         else:
-            adapter.append_to_last_user_message(simple.body, [TextPart(page.simple_text)])
+            adapter.append_to_user_message(simple.body, index, [TextPart(page.simple_text)])
             simple.pages += 1
     return _web_decision(web_id, page, after, artifacts)
 
@@ -466,13 +470,14 @@ async def _add_pdf_page(
     baseline: dict,
     working: dict,
     runner: JobRunner,
+    index: int | None = None,
 ) -> list[AttachmentDecision]:
     """A downloaded PDF goes in as a document block, then through the PDF optimizer."""
     assert page.pdf is not None
     title = wrapper_attribute(page.url)  # the PDF optimizer puts the title between quotes
     # Tried on a copy first, so that nothing is added if the PDF turns out to be unusable.
     trial = {"messages": copy.deepcopy(working["messages"])}
-    ref = adapter.append_pdf(trial, page.pdf, title)
+    ref = adapter.append_pdf(trial, page.pdf, title, index)
     decision = await _optimize_pdf(
         policy, adapter, tier, save_files, outputs, trial, ref, runner, name=web_id
     )
@@ -485,9 +490,237 @@ async def _add_pdf_page(
         return [_web_decision(web_id, page, Metrics(), [])]
     if save_files:
         outputs.images[original_artifact(web_id, "application/pdf")] = page.pdf
-    adapter.append_pdf(baseline, page.pdf, title)  # both or neither
+    adapter.append_pdf(baseline, page.pdf, title, index)  # both or neither
     working["messages"] = trial["messages"]
     return [_web_decision(web_id, page, Metrics(), []), decision]
+
+
+def _blocks_after(before: object, after: object) -> list[dict]:
+    """The blocks a step put at the end of a message's content. A text-only message becomes a
+    list holding that text first, exactly as `append_*` does it."""
+    if not isinstance(after, list):
+        return []
+    if isinstance(before, str):
+        kept = 1 if before else 0
+    else:
+        kept = len(before) if isinstance(before, list) else 0
+    return copy.deepcopy(after[kept:])
+
+
+def _content(body: dict, index: int) -> object:
+    return body["messages"][index].get("content")
+
+
+class _Added:
+    """Remembers a message's content in each copy of the request before pages are added."""
+
+    def __init__(self, index: int, baseline: dict, working: dict, simple: _SimpleVersion | None):
+        self.index = index
+        self._bodies = {"working": working, "baseline": baseline}
+        if simple is not None:
+            self._bodies["simple"] = simple.body
+        self._before = {name: copy.deepcopy(_content(b, index)) for name, b in self._bodies.items()}
+
+    def saved(self, urls: list[str]) -> SavedPages | None:
+        added = {
+            name: _blocks_after(self._before[name], _content(body, self.index))
+            for name, body in self._bodies.items()
+        }
+        if not added["working"]:
+            return None
+        return SavedPages(urls, added["working"], added["baseline"], added.get("simple"))
+
+
+def _memory_settings(policy: EffectivePolicy, config: AppConfig, tier: Tier) -> dict:
+    """Everything that shapes an added page. A change to any of it means a new entry."""
+    assert policy.web is not None and policy.image is not None
+    fetch = config.web.model_dump(mode="json", exclude={"page_memory_s"})
+    return {
+        "web": policy.web.model_dump(mode="json", exclude={"max_earlier_pages"}),
+        "image": policy.image.model_dump(mode="json"),
+        "fetch": fetch,
+        "tier": tier,
+    }
+
+
+def _skipped(web_id: str, url: str, reason: str, index: int) -> AttachmentDecision:
+    return AttachmentDecision.model_validate(
+        {
+            "id": web_id,
+            "kind": "web",
+            "action": "skipped",
+            "reason": reason,
+            "before": Metrics(),
+            "after": Metrics(),
+            "details": {"url": url, "message_index": index},
+            "artifacts": [],
+        }
+    )
+
+
+async def _add_pages(
+    record: RequestRecord,
+    policy: EffectivePolicy,
+    adapter: AnthropicAdapter,
+    config: AppConfig,
+    tier: Tier,
+    urls: list[str],
+    index: int | None,
+    ids: Iterator[str],
+    baseline: dict,
+    working: dict,
+    outputs: Outputs,
+    runner: JobRunner,
+    simple: _SimpleVersion | None,
+) -> list[str]:
+    """Fetch `urls` and add each page to one user message. Returns the links really added."""
+    assert policy.web is not None and policy.image is not None
+    try:
+        pages = await prepare_pages(urls, policy.web, config.web, policy.image, tier, runner)
+    except Exception as error:  # a request never fails because of an optimizer
+        record.errors.append(f"web: {_error_reason(error)}")
+        if simple is not None:
+            simple.problems.append("the web step failed")
+        return []
+    save_files = config.general.debug_artifacts
+    added: list[str] = []
+    for url, page in zip(urls, pages, strict=True):
+        web_id = next(ids)
+        if index is not None:
+            page.details["message_index"] = index
+        try:
+            if page.pdf is not None:
+                if simple is not None:
+                    simple.problems.append(f"{web_id}: a linked PDF has no simple Markdown version")
+                decisions = await _add_pdf_page(
+                    policy,
+                    adapter,
+                    tier,
+                    web_id,
+                    page,
+                    save_files,
+                    outputs,
+                    baseline,
+                    working,
+                    runner,
+                    index,
+                )
+                record.decisions.extend(decisions)
+            elif page.sent_text is not None:
+                record.decisions.append(
+                    _add_text_page(
+                        adapter, web_id, page, save_files, outputs, baseline, working, simple, index
+                    )
+                )
+            else:
+                if simple is not None:
+                    simple.problems.append(f"{web_id}: the page added nothing")
+                record.decisions.append(_web_decision(web_id, page, Metrics(), []))
+            if page.action in ("optimized", "passthrough"):
+                added.append(url)
+        except Exception as error:
+            record.errors.append(f"{web_id}: {_error_reason(error)}")
+            if simple is not None:
+                simple.problems.append(f"{web_id}: adding the page failed")
+    return added
+
+
+def _image_count(blocks: list[dict]) -> int:
+    return sum(1 for block in blocks if block.get("type") == "image")
+
+
+async def _add_earlier_pages(
+    record: RequestRecord,
+    policy: EffectivePolicy,
+    adapter: AnthropicAdapter,
+    config: AppConfig,
+    tier: Tier,
+    original: dict,
+    baseline: dict,
+    working: dict,
+    outputs: Outputs,
+    runner: JobRunner,
+    simple: _SimpleVersion | None,
+    memory: PageMemory | None,
+    earlier: list[int],
+) -> set[str]:
+    """Add again the pages linked in earlier user messages, newest first, up to the limit.
+    Returns the links now in the request."""
+    assert policy.web is not None
+    limit = policy.web.max_earlier_pages
+    if limit == 0:
+        return set()
+    settings = _memory_settings(policy, config, tier)
+    ids = (f"earlier{n}" for n in itertools.count(1))
+    present: set[str] = set()
+    used, full = 0, False
+    for index in reversed(earlier):
+        urls = find_urls(adapter.user_text(original, index), policy.web.max_urls)
+        if not urls:
+            continue
+        if full or used + len(urls) > limit:
+            full = True  # older messages are left out too, so the rule stays simple
+            reason = f"over the limit of {limit} earlier pages"
+            record.decisions.extend(_skipped(next(ids), url, reason, index) for url in urls)
+            continue
+        used += len(urls)
+        key = memory_key(_content(original, index), settings)
+        saved = memory.get(key) if memory is not None else None
+        if saved is not None and adapter.image_limit_reason(working, _image_count(saved.working)):
+            saved = None  # fetched again below, where the image limit is handled
+        if saved is not None:
+            adapter.append_blocks(working, index, copy.deepcopy(saved.working))
+            adapter.append_blocks(baseline, index, copy.deepcopy(saved.baseline))
+            if simple is not None:
+                if saved.simple is None:
+                    simple.problems.append("an earlier page has no simple Markdown version")
+                else:
+                    adapter.append_blocks(simple.body, index, copy.deepcopy(saved.simple))
+                    simple.pages += len(saved.urls)
+            record.decisions.append(
+                AttachmentDecision.model_validate(
+                    {
+                        "id": next(ids),
+                        "kind": "web",
+                        "action": "reused",
+                        "reason": "added again from the page memory",
+                        "before": Metrics(),
+                        "after": Metrics(),
+                        "details": {"urls": saved.urls, "message_index": index},
+                        "artifacts": [],
+                    }
+                )
+            )
+            present.update(saved.urls)
+            continue
+        watch = _Added(index, baseline, working, simple)
+        added = await _add_pages(
+            record,
+            policy,
+            adapter,
+            config,
+            tier,
+            urls,
+            index,
+            ids,
+            baseline,
+            working,
+            outputs,
+            runner,
+            simple,
+        )
+        present.update(added)
+        pages = watch.saved(added)
+        if memory is not None and pages is not None:
+            _remember(record, memory, key, pages)
+    return present
+
+
+def _remember(record: RequestRecord, memory: PageMemory, key: str, pages: SavedPages) -> None:
+    try:
+        memory.put(key, pages)
+    except Exception as error:  # the memory only saves work later: it never fails a request
+        record.errors.append(f"page memory: {_error_reason(error)}")
 
 
 async def _add_web(
@@ -495,59 +728,73 @@ async def _add_web(
     policy: EffectivePolicy,
     adapter: AnthropicAdapter,
     config: AppConfig,
+    original: dict,
     baseline: dict,
     working: dict,
     outputs: Outputs,
     runner: JobRunner,
     simple: _SimpleVersion | None,
+    memory: PageMemory | None = None,
 ) -> None:
-    """Fetch the links in the last user message and add each page to Before and After."""
+    """Add the pages linked in the user's messages: the latest message's links are fetched,
+    and earlier messages get their pages back (see `page_memory.py`)."""
     if not policy.web_enabled or policy.web is None or policy.image is None:
         return
     tier = model_tier(record.model)
+    users = adapter.user_message_indexes(working)
+    if not users:
+        return
+    last, earlier = users[-1], users[:-1]
     try:
-        urls = find_urls(adapter.last_user_text(working), policy.web.max_urls)
-        pages = await prepare_pages(urls, policy.web, config.web, policy.image, tier, runner)
+        present = await _add_earlier_pages(
+            record,
+            policy,
+            adapter,
+            config,
+            tier,
+            original,
+            baseline,
+            working,
+            outputs,
+            runner,
+            simple,
+            memory,
+            earlier,
+        )
+        urls = find_urls(adapter.user_text(original, last), policy.web.max_urls)
     except Exception as error:  # a request never fails because of an optimizer
         record.errors.append(f"web: {_error_reason(error)}")
         if simple is not None:
             simple.problems.append("the web step failed")
         return
-    save_files = config.general.debug_artifacts
-    for number, page in enumerate(pages, start=1):
-        web_id = f"web{number}"
-        try:
-            if page.pdf is not None:
-                if simple is not None:
-                    simple.problems.append(f"{web_id}: a linked PDF has no simple Markdown version")
-                record.decisions.extend(
-                    await _add_pdf_page(
-                        policy,
-                        adapter,
-                        tier,
-                        web_id,
-                        page,
-                        save_files,
-                        outputs,
-                        baseline,
-                        working,
-                        runner,
-                    )
-                )
-            elif page.sent_text is not None:
-                record.decisions.append(
-                    _add_text_page(
-                        adapter, web_id, page, save_files, outputs, baseline, working, simple
-                    )
-                )
-            else:
-                if simple is not None:
-                    simple.problems.append(f"{web_id}: the page added nothing")
-                record.decisions.append(_web_decision(web_id, page, Metrics(), []))
-        except Exception as error:
-            record.errors.append(f"{web_id}: {_error_reason(error)}")
-            if simple is not None:
-                simple.problems.append(f"{web_id}: adding the page failed")
+    ids = (f"web{n}" for n in itertools.count(1))
+    repeated = [url for url in urls if url in present]
+    for url in repeated:
+        reason = "already added with an earlier message"
+        record.decisions.append(_skipped(next(ids), url, reason, last))
+    urls = [url for url in urls if url not in present]
+    if not urls:
+        return
+    watch = _Added(last, baseline, working, simple)
+    added = await _add_pages(
+        record,
+        policy,
+        adapter,
+        config,
+        tier,
+        urls,
+        None,
+        ids,
+        baseline,
+        working,
+        outputs,
+        runner,
+        simple,
+    )
+    pages = watch.saved(added)
+    if memory is not None and pages is not None:
+        settings = _memory_settings(policy, config, tier)
+        _remember(record, memory, memory_key(_content(original, last), settings), pages)
 
 
 async def _count(
@@ -662,6 +909,7 @@ async def handle_messages(
     storage: Storage,
     runner: JobRunner,
     history: PrefixHistory | None = None,
+    memory: PageMemory | None = None,
 ) -> Response:
     """`headers` must have lower-case names. `policy` and `body` are already validated."""
     original = copy.deepcopy(body)  # exactly what the client sent
@@ -694,7 +942,19 @@ async def handle_messages(
     outputs = await _optimize(record, policy, adapter, config, working, runner)
     # After the client's own attachments, so that downloaded content can never change what
     # happens to them (it counts against the request's image limits, for example).
-    await _add_web(record, policy, adapter, config, baseline, working, outputs, runner, simple)
+    await _add_web(
+        record,
+        policy,
+        adapter,
+        config,
+        original,
+        baseline,
+        working,
+        outputs,
+        runner,
+        simple,
+        memory,
+    )
     record.timings_ms["optimize_ms"] = _elapsed_ms(started)
     try:  # a warning is only advice: a bug in it must never fail the request
         record.cache_warning = find_cache_warning(original, working)

@@ -425,12 +425,23 @@ common web character sets are used; a page that names another one is read as UTF
 its characters may come out wrong. The
 server-side `web_fetch` tool is not affected: it runs at Anthropic.
 
-**A downloaded page lasts for one request only.** The proxy adds it to the copy it sends, and
-your app never receives it. On your next request, links are searched only in the new last
-message, so a follow-up question does not include the page. The earlier message also differs
-from what was sent before, so a prompt cache cannot be reused from that message on. To ask
-about the page again, put its link in your new message. It is then downloaded again, and may
-have changed.
+**Follow-up questions keep the page.** Your app sends the whole conversation every time, but
+the page was only added to the copy the proxy sent. So on every request the proxy also looks
+for links in your **earlier** messages, and puts each page back into the message where its
+link was, exactly as it was sent the first time. The model then sees the same conversation on
+every turn, and a prompt cache over it can still be read. To do that, the proxy keeps what it
+added in `cache/web/`, for an hour after its last use (`page_memory_s`). A page not kept, for
+example after an hour without use, is downloaded again, and may have changed. At most 5 pages
+from earlier messages are added, newest first (`max_earlier_pages`); older ones are left out
+and logged. A link you repeat in your new message is not added a second time. Each page added
+again costs its input tokens again on every turn, as with Anthropic's own `web_fetch` tool.
+Links in the system prompt, in Claude's replies and in tool results are never fetched.
+
+**The proxy does not read `robots.txt`.** That file asks automated crawlers to stay away from
+parts of a site. The proxy is not a crawler: it downloads only the pages you link to, one
+request per page, says who it is (`llm-interceptor-proxy/0.1`), and keeps a page for an hour
+instead of downloading it again for each turn. Obeying `robots.txt` would lose pages such as
+Wikipedia's permanent links, which Anthropic's `web_fetch` tool could not fetch.
 
 ### Compared with Anthropic's `web_fetch` tool
 
@@ -472,7 +483,9 @@ What it showed:
   It downloads and extracts the page itself, and counts tokens, before it sends.
 - In money the gap is small: each question cost $0.0007 to $0.0031.
 
-A follow-up on the article ("In what year was Kinver Brewery established?"):
+A follow-up on the article ("In what year was Kinver Brewery established?"), measured
+**before** the proxy added pages from earlier messages again (see Web pages above). The first
+row is what that change fixes; it has not been re-measured with a paid run:
 
 | Follow-up | Input tokens | Right answer? |
 |---|---|---|
@@ -502,7 +515,7 @@ built-in defaults. A misspelled setting stops the proxy from starting.
 | `[levels.<level>.image]` `max_long_edge`, `max_tokens` | Largest side in pixels, and image tokens |
 | `[levels.<level>.image]` `jpeg_quality`, `crop_borders` | Picture quality; crop plain borders |
 | `[levels.<level>.pdf]` `mode`, `complex_page_strategy` | Same values as the headers |
-| `[levels.<level>.web]` `max_urls`, `max_page_tokens`, `max_images` | Links per message; text kept per page; pictures per page |
+| `[levels.<level>.web]` `max_urls`, `max_page_tokens`, `max_images`, `max_earlier_pages` | Links per message; text kept per page; pictures per page; pages from earlier messages added again (0: none) |
 | `[pdf] force_image_pages` | Page numbers always sent as pictures |
 | `[pdf] table_validation`, `table_max_none_ratio`, `table_max_empty_ratio` | Whether tables are checked, and how many missing or empty cells make a page complex |
 | `[pdf] table_search_max_grid` | Skip table search on pages with very many lines (treated as complex) |
@@ -516,6 +529,7 @@ built-in defaults. A misspelled setting stops the proxy from starting.
 | `[pdf] blank_max_alnum` | A page with fewer letters and digits, and no real content, is blank |
 | `[web] fetch_timeout_s`, `max_fetch_bytes` | Limits for each download |
 | `[web] time_limit_s`, `memory_limit_mb` | Limits for reading one downloaded page |
+| `[web] page_memory_s` | Seconds a page added to a message is kept for follow-ups, after its last use (0: off) |
 
 PDFs and web pages are processed in separate processes, at most 2 at a time. PDF processing has
 a time limit but **no memory limit**.

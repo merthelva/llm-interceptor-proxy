@@ -8,6 +8,7 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
@@ -20,6 +21,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from llm_interceptor_proxy.cache_advice import PrefixHistory
 from llm_interceptor_proxy.debug.routes import router as debug_router
 from llm_interceptor_proxy.job_process import JobRunner
+from llm_interceptor_proxy.page_memory import PageMemory
 from llm_interceptor_proxy.pipeline import handle_messages
 from llm_interceptor_proxy.policy import HeaderError, build_policy, load_config
 from llm_interceptor_proxy.providers.anthropic import AnthropicAdapter, error_response
@@ -66,6 +68,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.storage = Storage()  # logs/ and debug/ in the folder the server runs from
         app.state.job_runner = JobRunner()  # shared, so the process limit covers all requests
         app.state.prefix_history = PrefixHistory()  # hashes and times only, lost on restart
+        # Pages added to messages, for later turns. JSON files, kept across restarts.
+        app.state.page_memory = PageMemory(Path("cache") / "web", config.web.page_memory_s)
         app.state.adapter = AnthropicAdapter(
             client,
             api_key=settings.proxy_anthropic_key.get_secret_value(),
@@ -140,4 +144,5 @@ async def messages(request: Request) -> Response:
         state.storage,
         state.job_runner,
         state.prefix_history,
+        state.page_memory,
     )

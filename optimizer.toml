@@ -29,11 +29,13 @@ complex_page_strategy = "image-only"
 max_urls = 3
 max_page_tokens = 20000
 max_images = 2
+max_earlier_pages = 5
 
 [levels.aggressive.web]
 max_urls = 3
 max_page_tokens = 8000
 max_images = 0
+max_earlier_pages = 5
 
 [pdf]
 force_image_pages = []
@@ -59,3 +61,5 @@ fetch_timeout_s = 15
 max_fetch_bytes = 5000000
 time_limit_s = 60
 memory_limit_mb = 1500
+# Seconds a page added to a message is kept for follow-ups, after its last use. 0: off.
+page_memory_s = 3600
